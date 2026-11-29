@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE users (
     id            UUID PRIMARY KEY,
     login         VARCHAR(20) NOT NULL,
@@ -13,3 +14,7 @@ CREATE TABLE sessions (
 
     CONSTRAINT sessions_user_device UNIQUE (user_id, device_id)
 );
+
+-- +goose Down
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS users;

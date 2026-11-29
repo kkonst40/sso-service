@@ -1,0 +1,44 @@
+name: test
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Unit tests
+        run: go test -race -count=1 -shuffle=on ./...
+
+      - name: Coverage
+        run: go test -count=1 -coverprofile=coverage.out -coverpkg=./... ./...
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+
+      - name: Lint new issues
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.13.1
+          args: --new-from-rev=origin/develop
