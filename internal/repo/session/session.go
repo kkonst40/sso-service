@@ -2,22 +2,22 @@ package session
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 	"github.com/kkonst40/sso-service/internal/repo"
 )
 
 type Repo struct {
-	db *sql.DB
+	db *pgxpool.Pool
 }
 
-func New(db *sql.DB) *Repo {
+func New(db *pgxpool.Pool) *Repo {
 	return &Repo{
 		db: db,
 	}
@@ -29,7 +29,7 @@ func (r *Repo) Create(ctx context.Context, session *model.Session) error {
 		VALUES ($1, $2, $3)
 	`
 
-	_, err := r.db.ExecContext(ctx, query, session.ID, session.UserID, session.DeviceID)
+	_, err := r.db.Exec(ctx, query, session.ID, session.UserID, session.DeviceID)
 
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -54,7 +54,7 @@ func (r *Repo) Delete(ctx context.Context, userID, deviceID uuid.UUID) (uuid.UUI
 		RETURNING id
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, userID, deviceID)
+	rows, err := r.db.Query(ctx, query, userID, deviceID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}
@@ -79,7 +79,7 @@ func (r *Repo) DeleteAll(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, er
 		RETURNING id
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, userID)
+	rows, err := r.db.Query(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}

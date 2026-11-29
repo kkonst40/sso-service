@@ -2,22 +2,23 @@ package user
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 	"github.com/kkonst40/sso-service/internal/repo"
 )
 
 type Repo struct {
-	db *sql.DB
+	db *pgxpool.Pool
 }
 
-func New(db *sql.DB) *Repo {
+func New(db *pgxpool.Pool) *Repo {
 	return &Repo{
 		db: db,
 	}
@@ -31,13 +32,13 @@ func (r *Repo) GetByID(ctx context.Context, ID uuid.UUID) (model.User, error) {
 	`
 
 	var user model.User
-	err := r.db.QueryRowContext(ctx, query, ID).Scan(
+	err := r.db.QueryRow(ctx, query, ID).Scan(
 		&user.ID,
 		&user.Login,
 		&user.PasswordHash,
 	)
 
-	if err == sql.ErrNoRows {
+	if err == pgx.ErrNoRows {
 		return model.User{}, errs.ErrUserNotFound
 	}
 	if err != nil {
@@ -55,13 +56,13 @@ func (r *Repo) GetByLogin(ctx context.Context, login string) (model.User, error)
 	`
 
 	var user model.User
-	err := r.db.QueryRowContext(ctx, query, login).Scan(
+	err := r.db.QueryRow(ctx, query, login).Scan(
 		&user.ID,
 		&user.Login,
 		&user.PasswordHash,
 	)
 
-	if err == sql.ErrNoRows {
+	if err == pgx.ErrNoRows {
 		return model.User{}, errs.ErrUserNotFound
 	}
 	if err != nil {
@@ -82,7 +83,7 @@ func (r *Repo) GetLoginsByIDs(ctx context.Context, IDs []uuid.UUID) ([]model.Use
         WHERE id = ANY($1)
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, IDs)
+	rows, err := r.db.Query(ctx, query, IDs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}
@@ -115,7 +116,7 @@ func (r *Repo) GetIDsByLogins(ctx context.Context, logins []string) ([]model.Use
         WHERE login = ANY($1)
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, logins)
+	rows, err := r.db.Query(ctx, query, logins)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}
@@ -143,7 +144,7 @@ func (r *Repo) Create(ctx context.Context, user *model.User) error {
 		VALUES ($1, $2, $3)
 	`
 
-	_, err := r.db.ExecContext(
+	_, err := r.db.Exec(
 		ctx,
 		query,
 		user.ID,
@@ -176,7 +177,7 @@ func (r *Repo) Update(ctx context.Context, user *model.User) error {
 		WHERE id = $3
 	`
 
-	res, err := r.db.ExecContext(ctx, query, user.Login, user.PasswordHash, user.ID)
+	res, err := r.db.Exec(ctx, query, user.Login, user.PasswordHash, user.ID)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -189,10 +190,7 @@ func (r *Repo) Update(ctx context.Context, user *model.User) error {
 		return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}
 
-	rowsAffected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
-	}
+	rowsAffected := res.RowsAffected()
 
 	if rowsAffected == 0 {
 		return errs.ErrUserNotFound
@@ -207,7 +205,7 @@ func (r *Repo) Delete(ctx context.Context, ID uuid.UUID) error {
 		WHERE id = $1
 	`
 
-	if _, err := r.db.ExecContext(ctx, query, ID); err != nil {
+	if _, err := r.db.Exec(ctx, query, ID); err != nil {
 		return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}
 
@@ -221,7 +219,7 @@ func (r *Repo) Exist(ctx context.Context, IDs []uuid.UUID) ([]uuid.UUID, error) 
 		WHERE id = ANY($1)
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, IDs)
+	rows, err := r.db.Query(ctx, query, IDs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 	}

@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kkonst40/sso-service/internal/api/handler"
 	"github.com/kkonst40/sso-service/internal/api/middleware"
 	"github.com/kkonst40/sso-service/internal/config"
@@ -21,15 +21,13 @@ import (
 	"github.com/kkonst40/sso-service/internal/service/pwdhasher"
 	userservice "github.com/kkonst40/sso-service/internal/service/user"
 	"google.golang.org/grpc"
-
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 type App struct {
 	httpServer *http.Server
 	grpcServer *grpc.Server
 	grpcPort   string
-	db         *sql.DB
+	db         *pgxpool.Pool
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -133,26 +131,30 @@ func (a *App) Shutdown(ctx context.Context) {
 		log.Println("Server forced to shutdown", "error", err.Error())
 	}
 
-	if err := a.db.Close(); err != nil {
-		log.Println("DB close error", "error", err.Error())
-	}
+	a.db.Close()
 }
 
-func SetupDB(user, pwd, host, port, dbName string) (*sql.DB, error) {
+func SetupDB(user, pwd, host, port, dbName string) (*pgxpool.Pool, error) {
 	dbUrl := fmt.Sprintf("postgres://%s:%s@%s:%s/%s", user, pwd, host, port, dbName)
 
-	db, err := sql.Open("pgx", dbUrl)
+	poolCfg, err := pgxpool.ParseConfig(dbUrl)
+	if err != nil {
+		return nil, fmt.Errorf("Error parsing db config: %v", err)
+	}
+
+	poolCfg.MaxConns = 25
+	poolCfg.MinConns = 5
+	poolCfg.MaxConnLifetime = 5 * time.Minute
+
+	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("Error creating db object: %v", err)
 	}
 
-	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(5)
-	db.SetConnMaxLifetime(5 * time.Minute)
-
-	if err := db.Ping(); err != nil {
+	if err := pool.Ping(context.Background()); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("Failed to connect to the database: %v", err)
 	}
 
-	return db, nil
+	return pool, nil
 }
