@@ -21,7 +21,6 @@ func NewProducer(cfg *config.Config) (*Producer, error) {
 	cl, err := kgo.NewClient(
 		kgo.SeedBrokers(fmt.Sprintf("%s:%s", cfg.Kafka.Host, cfg.Kafka.Port)),
 		kgo.DefaultProduceTopic(topicUserEvents),
-		kgo.AllowAutoTopicCreation(),
 	)
 	if err != nil {
 		return nil, err
