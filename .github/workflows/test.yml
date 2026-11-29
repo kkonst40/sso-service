@@ -38,7 +38,7 @@ jobs:
           path: coverage.out
 
       - name: Lint new issues
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v7
         with:
           version: v2.13.1
           args: --new-from-rev=origin/develop
