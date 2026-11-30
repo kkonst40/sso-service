@@ -6,8 +6,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/kkonst40/sso-service/internal/api/dto"
 	"github.com/kkonst40/sso-service/internal/config"
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"

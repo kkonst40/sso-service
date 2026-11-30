@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"uuid"
 
-	"github.com/google/uuid"
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"
+	"github.com/kkonst40/sso-service/internal/domain/event"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 )
 
@@ -15,7 +15,6 @@ type Service struct {
 	jwtProvider   JWTProvider
 	pwdHasher     PasswordHasher
 	credValidator CredValidator
-	eventProducer Producer
 	userRepo      UserRepo
 	sessionRepo   SessionRepo
 }
@@ -29,12 +28,21 @@ type UserRepo interface {
 	GetIDsByLogins(ctx context.Context, logins []string) ([]model.UserInfo, error)
 	GetLoginsByIDs(ctx context.Context, IDs []uuid.UUID) ([]model.UserInfo, error)
 	Update(ctx context.Context, user *model.User) error
+	UpdateWithOutbox(ctx context.Context, user *model.User, evt event.Envelope) error
 }
 
 type SessionRepo interface {
 	Create(ctx context.Context, session *model.Session) error
-	Delete(ctx context.Context, userID uuid.UUID, deviceID uuid.UUID) (uuid.UUID, error)
-	DeleteAll(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	DeleteWithOutbox(
+		ctx context.Context,
+		userID, deviceID uuid.UUID,
+		buildEvent func(sessionID uuid.UUID) (event.Envelope, error),
+	) (uuid.UUID, error)
+	DeleteAllWithOutbox(
+		ctx context.Context,
+		userID uuid.UUID,
+		buildEvent func(sessionID uuid.UUID) (event.Envelope, error),
+	) ([]uuid.UUID, error)
 }
 
 type JWTProvider interface {
@@ -52,16 +60,10 @@ type CredValidator interface {
 	ValidatePwd(pwd string) bool
 }
 
-type Producer interface {
-	SendLoginUpdate(ctx context.Context, userID uuid.UUID, login string) error
-	SendSessionInvalidation(ctx context.Context, sessionID uuid.UUID, ttlDays int) error
-}
-
 func New(
 	jwtProvider JWTProvider,
 	pwdHasher PasswordHasher,
 	credValidator CredValidator,
-	eventProducer Producer,
 	userRepo UserRepo,
 	sessionRepo SessionRepo,
 ) *Service {
@@ -69,7 +71,6 @@ func New(
 		jwtProvider:   jwtProvider,
 		pwdHasher:     pwdHasher,
 		credValidator: credValidator,
-		eventProducer: eventProducer,
 		userRepo:      userRepo,
 		sessionRepo:   sessionRepo,
 	}
@@ -115,10 +116,7 @@ func (s *Service) Login(ctx context.Context, login, password string, deviceID uu
 		return "", errs.ErrInvalidCredentials
 	}
 
-	sessionID, err := uuid.NewV7()
-	if err != nil {
-		return "", fmt.Errorf("%w: session id: %w", errs.ErrGenerating, err)
-	}
+	sessionID := uuid.NewV7()
 
 	session := &model.Session{
 		ID:       sessionID,
@@ -146,10 +144,7 @@ func (s *Service) Create(ctx context.Context, login, password string) error {
 		return errs.ErrInvalidPwd
 	}
 
-	userID, err := uuid.NewV7()
-	if err != nil {
-		return fmt.Errorf("%w: user id: %w", errs.ErrGenerating, err)
-	}
+	userID := uuid.NewV7()
 	pwdHash, err := s.pwdHasher.GeneratePwdHash(password)
 	if err != nil {
 		return fmt.Errorf("%w: password hash: %w", errs.ErrGenerating, err)
@@ -178,14 +173,15 @@ func (s *Service) UpdateLogin(ctx context.Context, ID uuid.UUID, newLogin string
 		return fmt.Errorf("get user %v to update: %w", ID, err)
 	}
 
-	user.Login = newLogin
-
-	if err := s.userRepo.Update(ctx, &user); err != nil {
-		return fmt.Errorf("update user %v: %w", ID, err)
+	evt, err := event.NewLoginUpdate(user.ID, newLogin)
+	if err != nil {
+		return fmt.Errorf("create login update event: %w", err)
 	}
 
-	if err := s.eventProducer.SendLoginUpdate(ctx, user.ID, user.Login); err != nil {
-		log.Println("sending update login event to event queue error: %w", err)
+	user.Login = newLogin
+
+	if err := s.userRepo.UpdateWithOutbox(ctx, &user, evt); err != nil {
+		return fmt.Errorf("update user %v: %w", ID, err)
 	}
 
 	return nil
@@ -228,29 +224,21 @@ func (s *Service) Delete(ctx context.Context, ID, requesterID uuid.UUID) error {
 }
 
 func (s *Service) LogoutAll(ctx context.Context, ID uuid.UUID) error {
-	sessionIDs, err := s.sessionRepo.DeleteAll(ctx, ID)
-	if err != nil {
+	if _, err := s.sessionRepo.DeleteAllWithOutbox(ctx, ID, s.sessionInvalidationEvent); err != nil {
 		return fmt.Errorf("session delete: %w", err)
-	}
-
-	for _, sessionID := range sessionIDs {
-		if err := s.eventProducer.SendSessionInvalidation(ctx, sessionID, s.jwtProvider.GetTTLDays()); err != nil {
-			log.Println("sending session invalidation event to event queue error: %w", err)
-		}
 	}
 
 	return nil
 }
 
 func (s *Service) Logout(ctx context.Context, ID, deviceID uuid.UUID) error {
-	sessionID, err := s.sessionRepo.Delete(ctx, ID, deviceID)
-	if err != nil {
+	if _, err := s.sessionRepo.DeleteWithOutbox(ctx, ID, deviceID, s.sessionInvalidationEvent); err != nil {
 		return fmt.Errorf("session delete: %w", err)
 	}
 
-	if err := s.eventProducer.SendSessionInvalidation(ctx, sessionID, s.jwtProvider.GetTTLDays()); err != nil {
-		log.Println("sending session invalidation event to event queue error: %w", err)
-	}
-
 	return nil
+}
+
+func (s *Service) sessionInvalidationEvent(sessionID uuid.UUID) (event.Envelope, error) {
+	return event.NewSessionInvalidation(sessionID, s.jwtProvider.GetTTLDays())
 }

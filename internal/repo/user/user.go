@@ -4,14 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"
+	"github.com/kkonst40/sso-service/internal/domain/event"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 	"github.com/kkonst40/sso-service/internal/repo"
+	"github.com/kkonst40/sso-service/internal/repo/outbox"
 )
 
 type Repo struct {
@@ -169,6 +171,22 @@ func (r *Repo) Create(ctx context.Context, user *model.User) error {
 }
 
 func (r *Repo) Update(ctx context.Context, user *model.User) error {
+	return updateUser(ctx, r.db, user)
+}
+
+// UpdateWithOutbox updates the user and inserts the event into the outbox in
+// a single transaction. Either both changes are committed or neither is.
+func (r *Repo) UpdateWithOutbox(ctx context.Context, user *model.User, evt event.Envelope) error {
+	return repo.WithinTx(ctx, r.db, func(ctx context.Context, tx pgx.Tx) error {
+		if err := updateUser(ctx, tx, user); err != nil {
+			return err
+		}
+
+		return outbox.Enqueue(ctx, tx, evt)
+	})
+}
+
+func updateUser(ctx context.Context, db repo.DBTX, user *model.User) error {
 	const query = `
 		UPDATE users
 		SET 
@@ -177,7 +195,7 @@ func (r *Repo) Update(ctx context.Context, user *model.User) error {
 		WHERE id = $3
 	`
 
-	res, err := r.db.Exec(ctx, query, user.Login, user.PasswordHash, user.ID)
+	res, err := db.Exec(ctx, query, user.Login, user.PasswordHash, user.ID)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {

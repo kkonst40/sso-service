@@ -3,9 +3,9 @@ package auth
 import (
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"github.com/kkonst40/sso-service/internal/config"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 )
@@ -82,11 +82,11 @@ func (p *JWTProvider) ValidateToken(tokenString string) (uuid.UUID, error) {
 	)
 
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil(), err
 	}
 
 	if !token.Valid {
-		return uuid.Nil, jwt.ErrTokenInvalidClaims
+		return uuid.Nil(), jwt.ErrTokenInvalidClaims
 	}
 
 	return claims.ID, nil

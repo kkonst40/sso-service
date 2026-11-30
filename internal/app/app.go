@@ -15,22 +15,28 @@ import (
 	"github.com/kkonst40/sso-service/internal/api/middleware"
 	"github.com/kkonst40/sso-service/internal/config"
 	pb "github.com/kkonst40/sso-service/internal/gen/user"
+	outboxrepo "github.com/kkonst40/sso-service/internal/repo/outbox"
 	sessionrepo "github.com/kkonst40/sso-service/internal/repo/session"
 	userrepo "github.com/kkonst40/sso-service/internal/repo/user"
 	"github.com/kkonst40/sso-service/internal/service/auth"
 	"github.com/kkonst40/sso-service/internal/service/credvalidator"
 	"github.com/kkonst40/sso-service/internal/service/eventbus"
+	outboxservice "github.com/kkonst40/sso-service/internal/service/outbox"
 	"github.com/kkonst40/sso-service/internal/service/pwdhasher"
 	userservice "github.com/kkonst40/sso-service/internal/service/user"
 	"google.golang.org/grpc"
 )
 
 type App struct {
-	httpServer    *http.Server
-	grpcServer    *grpc.Server
-	grpcPort      string
-	db            *pgxpool.Pool
-	eventProducer *eventbus.Producer
+	httpServer       *http.Server
+	grpcServer       *grpc.Server
+	grpcPort         string
+	db               *pgxpool.Pool
+	eventProducer    *eventbus.Producer
+	outboxDispatcher *outboxservice.Dispatcher
+	outboxCtx        context.Context
+	outboxCancel     context.CancelFunc
+	outboxDone       chan struct{}
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -50,16 +56,27 @@ func New(cfg *config.Config) (*App, error) {
 	var (
 		userRepo    = userrepo.New(db)
 		sessionRepo = sessionrepo.New(db)
+		outboxRepo  = outboxrepo.New(db)
 		userService = userservice.New(
 			jwtProvider,
 			pwdHasher,
 			credValidator,
-			eventProducer,
 			userRepo,
 			sessionRepo,
 		)
 		userHandler = handler.New(userService, cfg)
 	)
+
+	outboxDispatcher := outboxservice.New(
+		outboxRepo,
+		eventProducer,
+		outboxservice.Config{
+			PollInterval: time.Duration(cfg.Outbox.PollIntervalMillis) * time.Millisecond,
+			BatchSize:    cfg.Outbox.BatchSize,
+		},
+	)
+
+	outboxCtx, outboxCancel := context.WithCancel(context.Background())
 
 	router := http.NewServeMux()
 
@@ -93,15 +110,24 @@ func New(cfg *config.Config) (*App, error) {
 	pb.RegisterUserServiceServer(grpcServer, userGRPC)
 
 	return &App{
-		httpServer:    httpServer,
-		grpcServer:    grpcServer,
-		grpcPort:      cfg.GrpcPort,
-		db:            db,
-		eventProducer: eventProducer,
+		httpServer:       httpServer,
+		grpcServer:       grpcServer,
+		grpcPort:         cfg.GrpcPort,
+		db:               db,
+		eventProducer:    eventProducer,
+		outboxDispatcher: outboxDispatcher,
+		outboxCtx:        outboxCtx,
+		outboxCancel:     outboxCancel,
+		outboxDone:       make(chan struct{}),
 	}, nil
 }
 
 func (a *App) Run() error {
+	go func() {
+		defer close(a.outboxDone)
+		a.outboxDispatcher.Run(a.outboxCtx)
+	}()
+
 	errChan := make(chan error, 2)
 
 	go func() {
@@ -170,6 +196,16 @@ func (a *App) Shutdown(ctx context.Context) {
 	}()
 
 	wg.Wait()
+
+	if a.outboxCancel != nil {
+		a.outboxCancel()
+	}
+
+	select {
+	case <-a.outboxDone:
+	case <-ctx.Done():
+		log.Println("Outbox dispatcher shutdown timeout", "error", ctx.Err().Error())
+	}
 
 	if err := a.eventProducer.Close(); err != nil {
 		log.Println("Kafka producer close error", "error", err.Error())

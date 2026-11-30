@@ -1,4 +1,4 @@
-FROM golang:1.25-alpine3.23 AS builder
+FROM golang:1.27-alpine3.23 AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 

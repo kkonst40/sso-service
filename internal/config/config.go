@@ -27,6 +27,11 @@ type KafkaConfig struct {
 	Port string
 }
 
+type OutboxConfig struct {
+	PollIntervalMillis int
+	BatchSize          int
+}
+
 type CredConfig struct {
 	LoginChars     string
 	MaxLoginLength int
@@ -43,6 +48,7 @@ type Config struct {
 	DB       DBConfig
 	JWT      JWTConfig
 	Kafka    KafkaConfig
+	Outbox   OutboxConfig
 	Cred     CredConfig
 }
 
@@ -90,6 +96,25 @@ func Load() (*Config, error) {
 		return valInt
 	}
 
+	getEnvIntOrDefault := func(key string, defaultValue int) int {
+		val, ok := os.LookupEnv(key)
+		if !ok || val == "" {
+			return defaultValue
+		}
+
+		valInt, err := strconv.Atoi(val)
+		if err != nil {
+			if errNotInt == nil {
+				errNotInt = fmt.Errorf("environment variables must be integer: %s", val)
+			} else {
+				errNotInt = fmt.Errorf("%w, %s", errNotInt, val)
+			}
+			return defaultValue
+		}
+
+		return valInt
+	}
+
 	cfg := &Config{
 		Env:      getEnvString("ENV"),
 		RestPort: getEnvString("REST_PORT"),
@@ -111,6 +136,10 @@ func Load() (*Config, error) {
 		Kafka: KafkaConfig{
 			Host: getEnvString("KAFKA_HOST"),
 			Port: getEnvString("KAFKA_PORT"),
+		},
+		Outbox: OutboxConfig{
+			PollIntervalMillis: getEnvIntOrDefault("OUTBOX_POLL_INTERVAL_MS", 200),
+			BatchSize:          getEnvIntOrDefault("OUTBOX_BATCH_SIZE", 100),
 		},
 		Cred: CredConfig{
 			LoginChars:     getEnvString("CRED_LOGIN_CHARS"),

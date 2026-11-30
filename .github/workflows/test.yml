@@ -42,3 +42,19 @@ jobs:
         with:
           version: v2.13.1
           args: --new-from-rev=origin/develop
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Integration tests (testcontainers)
+        run: go test -tags=integration -count=1 ./internal/integration/...
