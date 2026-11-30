@@ -11,7 +11,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/kkonst40/sso-service/db/migrations"
+	"github.com/kkonst40/sso-service/migrations"
 	"github.com/kkonst40/sso-service/internal/config"
 	"github.com/pressly/goose/v3"
 )
