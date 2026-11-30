@@ -24,10 +24,11 @@ import (
 )
 
 type App struct {
-	httpServer *http.Server
-	grpcServer *grpc.Server
-	grpcPort   string
-	db         *pgxpool.Pool
+	httpServer    *http.Server
+	grpcServer    *grpc.Server
+	grpcPort      string
+	db            *pgxpool.Pool
+	eventProducer *eventbus.Producer
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -36,10 +37,7 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 
-	eventProducer, err := eventbus.NewProducer(cfg)
-	if err != nil {
-		return nil, err
-	}
+	eventProducer := eventbus.NewProducer(cfg)
 
 	var (
 		jwtProvider   = auth.NewJWTProvider(cfg)
@@ -93,10 +91,11 @@ func New(cfg *config.Config) (*App, error) {
 	pb.RegisterUserServiceServer(grpcServer, userGRPC)
 
 	return &App{
-		httpServer: httpServer,
-		grpcServer: grpcServer,
-		grpcPort:   cfg.GrpcPort,
-		db:         db,
+		httpServer:    httpServer,
+		grpcServer:    grpcServer,
+		grpcPort:      cfg.GrpcPort,
+		db:            db,
+		eventProducer: eventProducer,
 	}, nil
 }
 
@@ -129,6 +128,10 @@ func (a *App) Shutdown(ctx context.Context) {
 
 	if err := a.httpServer.Shutdown(ctx); err != nil {
 		log.Println("Server forced to shutdown", "error", err.Error())
+	}
+
+	if err := a.eventProducer.Close(); err != nil {
+		log.Println("Kafka producer close error", "error", err.Error())
 	}
 
 	a.db.Close()
