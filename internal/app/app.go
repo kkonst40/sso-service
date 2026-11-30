@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -103,9 +105,12 @@ func (a *App) Run() error {
 	errChan := make(chan error, 2)
 
 	go func() {
-		if err := a.httpServer.ListenAndServe(); err != nil {
+		err := a.httpServer.ListenAndServe()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errChan <- fmt.Errorf("HTTP serve error: %w", err)
+			return
 		}
+		errChan <- nil
 	}()
 
 	go func() {
@@ -115,20 +120,56 @@ func (a *App) Run() error {
 			return
 		}
 
-		if err := a.grpcServer.Serve(grpcListener); err != nil {
+		err = a.grpcServer.Serve(grpcListener)
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			errChan <- fmt.Errorf("gRPC serve error: %w", err)
+			return
 		}
+		errChan <- nil
 	}()
+
+	if err := <-errChan; err != nil {
+		return err
+	}
 
 	return <-errChan
 }
 
 func (a *App) Shutdown(ctx context.Context) {
-	a.grpcServer.GracefulStop()
+	var wg sync.WaitGroup
 
-	if err := a.httpServer.Shutdown(ctx); err != nil {
-		log.Println("Server forced to shutdown", "error", err.Error())
-	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		if err := a.httpServer.Shutdown(ctx); err != nil {
+			log.Println("HTTP server shutdown error", "error", err.Error())
+			if closeErr := a.httpServer.Close(); closeErr != nil {
+				log.Println("HTTP server force close error", "error", closeErr.Error())
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		stopped := make(chan struct{})
+		go func() {
+			a.grpcServer.GracefulStop()
+			close(stopped)
+		}()
+
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			log.Println("gRPC graceful stop timeout", "error", ctx.Err().Error())
+			a.grpcServer.Stop()
+			<-stopped
+		}
+	}()
+
+	wg.Wait()
 
 	if err := a.eventProducer.Close(); err != nil {
 		log.Println("Kafka producer close error", "error", err.Error())
