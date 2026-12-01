@@ -41,7 +41,7 @@ func NewJWTProvider(cfg *config.Config) *JWTProvider {
 		issuer:    cfg.JWT.Issuer,
 		audience:  cfg.JWT.Audience,
 		secretKey: cfg.JWT.SecretKey,
-		ttl:       time.Duration(cfg.JWT.ExpireDays) * 24 * time.Hour,
+		ttl:       time.Duration(cfg.JWT.AccessTTLMinutes) * time.Minute,
 	}
 }
 
@@ -92,6 +92,8 @@ func (p *JWTProvider) ValidateToken(tokenString string) (uuid.UUID, error) {
 	return claims.ID, nil
 }
 
-func (p *JWTProvider) GetTTLDays() int {
-	return int(p.ttl.Hours()+1) / 24
+// AccessTTL returns the access token lifetime. It is advertised to clients
+// as part of the login/refresh response.
+func (p *JWTProvider) AccessTTL() time.Duration {
+	return p.ttl
 }

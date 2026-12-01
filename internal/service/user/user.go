@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"uuid"
 
 	errs "github.com/kkonst40/sso-service/internal/domain/errors"
@@ -32,22 +33,21 @@ type UserRepo interface {
 }
 
 type SessionRepo interface {
-	Create(ctx context.Context, session *model.Session) error
-	DeleteWithOutbox(
-		ctx context.Context,
-		userID, deviceID uuid.UUID,
-		buildEvent func(sessionID uuid.UUID) (event.Envelope, error),
-	) (uuid.UUID, error)
-	DeleteAllWithOutbox(
-		ctx context.Context,
-		userID uuid.UUID,
-		buildEvent func(sessionID uuid.UUID) (event.Envelope, error),
-	) ([]uuid.UUID, error)
+	// Create stores a new session for the (userID, deviceID) pair, replacing
+	// the previous session of that pair, and returns the session id with the
+	// raw refresh token to hand to the client.
+	Create(ctx context.Context, userID, deviceID uuid.UUID) (uuid.UUID, string, error)
+	// Rotate validates the presented refresh token and replaces it with a
+	// fresh one. Reuse of a rotated-out token revokes all user sessions and
+	// returns ErrTokenReuse.
+	Rotate(ctx context.Context, refreshToken string) (*model.Session, string, error)
+	Delete(ctx context.Context, userID, deviceID uuid.UUID) error
+	DeleteAll(ctx context.Context, userID uuid.UUID) error
 }
 
 type JWTProvider interface {
 	Generate(user *model.User, session *model.Session) (string, error)
-	GetTTLDays() int
+	AccessTTL() time.Duration
 }
 
 type PasswordHasher interface {
@@ -103,20 +103,23 @@ func (s *Service) Exist(ctx context.Context, IDs []uuid.UUID) ([]uuid.UUID, erro
 	return ids, nil
 }
 
-func (s *Service) Login(ctx context.Context, login, password string, deviceID uuid.UUID) (string, error) {
+func (s *Service) Login(ctx context.Context, login, password string, deviceID uuid.UUID) (*model.AuthTokens, error) {
 	user, err := s.userRepo.GetByLogin(ctx, login)
 	if err != nil {
 		if errors.Is(err, errs.ErrUserNotFound) {
-			return "", errs.ErrInvalidCredentials
+			return nil, errs.ErrInvalidCredentials
 		}
-		return "", fmt.Errorf("get user by login '%v' to log in: %w", login, err)
+		return nil, fmt.Errorf("get user by login '%v' to log in: %w", login, err)
 	}
 
 	if !s.pwdHasher.VerifyPwd(password, user.PasswordHash) {
-		return "", errs.ErrInvalidCredentials
+		return nil, errs.ErrInvalidCredentials
 	}
 
-	sessionID := uuid.NewV7()
+	sessionID, refreshToken, err := s.sessionRepo.Create(ctx, user.ID, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("creating session: %w", err)
+	}
 
 	session := &model.Session{
 		ID:       sessionID,
@@ -124,16 +127,44 @@ func (s *Service) Login(ctx context.Context, login, password string, deviceID uu
 		DeviceID: deviceID,
 	}
 
-	if err := s.sessionRepo.Create(ctx, session); err != nil {
-		return "", fmt.Errorf("creating session: %w", err)
-	}
-
-	token, err := s.jwtProvider.Generate(&user, session)
+	accessToken, err := s.jwtProvider.Generate(&user, session)
 	if err != nil {
-		return "", fmt.Errorf("%w: jwt token: %w", errs.ErrGenerating, err)
+		return nil, fmt.Errorf("%w: jwt token: %w", errs.ErrGenerating, err)
 	}
 
-	return token, nil
+	return &model.AuthTokens{
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresIn:    int(s.jwtProvider.AccessTTL().Seconds()),
+	}, nil
+}
+
+// Refresh exchanges a valid refresh token for a new access token. The
+// refresh token is rotated on every call; the new one replaces the old.
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (*model.AuthTokens, error) {
+	session, newRefreshToken, err := s.sessionRepo.Rotate(ctx, refreshToken)
+	if err != nil {
+		return nil, fmt.Errorf("rotate session: %w", err)
+	}
+
+	user, err := s.userRepo.GetByID(ctx, session.UserID)
+	if err != nil {
+		if errors.Is(err, errs.ErrUserNotFound) {
+			return nil, errs.ErrInvalidRefreshToken
+		}
+		return nil, fmt.Errorf("get user %v to refresh: %w", session.UserID, err)
+	}
+
+	accessToken, err := s.jwtProvider.Generate(&user, session)
+	if err != nil {
+		return nil, fmt.Errorf("%w: jwt token: %w", errs.ErrGenerating, err)
+	}
+
+	return &model.AuthTokens{
+		AccessToken:  accessToken,
+		RefreshToken: newRefreshToken,
+		ExpiresIn:    int(s.jwtProvider.AccessTTL().Seconds()),
+	}, nil
 }
 
 func (s *Service) Create(ctx context.Context, login, password string) error {
@@ -220,11 +251,16 @@ func (s *Service) Delete(ctx context.Context, ID, requesterID uuid.UUID) error {
 		return fmt.Errorf("delete user %v: %w", ID, err)
 	}
 
+	// The sessions live in Redis now, so they must be revoked explicitly.
+	if err := s.sessionRepo.DeleteAll(ctx, ID); err != nil {
+		return fmt.Errorf("revoke sessions of user %v: %w", ID, err)
+	}
+
 	return nil
 }
 
 func (s *Service) LogoutAll(ctx context.Context, ID uuid.UUID) error {
-	if _, err := s.sessionRepo.DeleteAllWithOutbox(ctx, ID, s.sessionInvalidationEvent); err != nil {
+	if err := s.sessionRepo.DeleteAll(ctx, ID); err != nil {
 		return fmt.Errorf("session delete: %w", err)
 	}
 
@@ -232,13 +268,9 @@ func (s *Service) LogoutAll(ctx context.Context, ID uuid.UUID) error {
 }
 
 func (s *Service) Logout(ctx context.Context, ID, deviceID uuid.UUID) error {
-	if _, err := s.sessionRepo.DeleteWithOutbox(ctx, ID, deviceID, s.sessionInvalidationEvent); err != nil {
+	if err := s.sessionRepo.Delete(ctx, ID, deviceID); err != nil {
 		return fmt.Errorf("session delete: %w", err)
 	}
 
 	return nil
-}
-
-func (s *Service) sessionInvalidationEvent(sessionID uuid.UUID) (event.Envelope, error) {
-	return event.NewSessionInvalidation(sessionID, s.jwtProvider.GetTTLDays())
 }

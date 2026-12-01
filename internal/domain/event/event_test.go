@@ -40,25 +40,6 @@ func TestLoginUpdateRoundTrip(t *testing.T) {
 	require.Equal(t, "new_login", payload.Login)
 }
 
-func TestSessionInvalidationRoundTrip(t *testing.T) {
-	t.Parallel()
-
-	sessionID := uuid.MustParse("0197c1a2-7d3f-7c4b-9a11-3f4f6c8a2b11")
-	event, err := NewSessionInvalidation(sessionID, 30)
-	require.NoError(t, err)
-
-	data, err := event.MarshalBinary()
-	require.NoError(t, err)
-
-	decoded, err := Decode(data)
-	require.NoError(t, err)
-
-	var payload SessionInvalidationPayload
-	require.NoError(t, decoded.PayloadAs(&payload))
-	require.Equal(t, sessionID, payload.SessionID)
-	require.Equal(t, 30, payload.TTLDays)
-}
-
 func TestDecodeErrors(t *testing.T) {
 	t.Parallel()
 
@@ -146,17 +127,10 @@ func TestNewEventValidation(t *testing.T) {
 	t.Parallel()
 
 	userID := uuid.New()
-	sessionID := uuid.New()
 
 	_, err := NewLoginUpdate(uuid.Nil(), "alice")
 	require.ErrorIs(t, err, ErrInvalidPayload)
 
 	_, err = NewLoginUpdate(userID, "  ")
-	require.ErrorIs(t, err, ErrInvalidPayload)
-
-	_, err = NewSessionInvalidation(uuid.Nil(), 30)
-	require.ErrorIs(t, err, ErrInvalidPayload)
-
-	_, err = NewSessionInvalidation(sessionID, 0)
 	require.ErrorIs(t, err, ErrInvalidPayload)
 }

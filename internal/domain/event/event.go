@@ -26,9 +26,6 @@ type Type string
 const (
 	// TypeLoginUpdate is emitted after a user's login is changed.
 	TypeLoginUpdate Type = "LOGIN_UPDATE"
-
-	// TypeSessionInvalidation is emitted after one or more sessions are revoked.
-	TypeSessionInvalidation Type = "SESSION_INVALIDATION"
 )
 
 var (
@@ -56,22 +53,9 @@ type LoginUpdatePayload struct {
 	Login  string    `json:"login"`
 }
 
-// SessionInvalidationPayload is the payload of a TypeSessionInvalidation
-// event. TTLDays matches the maximum possible lifetime of an issued JWT.
-type SessionInvalidationPayload struct {
-	SessionID uuid.UUID `json:"session_id"`
-	TTLDays   int       `json:"ttl_days"`
-}
-
 // LoginUpdateMessageKey returns the Kafka key for a login update event.
 func LoginUpdateMessageKey(userID uuid.UUID) string {
 	return "user_" + userID.String()
-}
-
-// SessionInvalidationMessageKey returns the Kafka key for a session
-// invalidation event.
-func SessionInvalidationMessageKey(sessionID uuid.UUID) string {
-	return "session_" + sessionID.String()
 }
 
 // NewLoginUpdate builds a TypeLoginUpdate event.
@@ -87,25 +71,6 @@ func NewLoginUpdate(userID uuid.UUID, login string) (Envelope, error) {
 		UserID: userID,
 		Login:  login,
 	})
-}
-
-// NewSessionInvalidation builds a TypeSessionInvalidation event.
-func NewSessionInvalidation(sessionID uuid.UUID, ttlDays int) (Envelope, error) {
-	if sessionID == uuid.Nil() {
-		return Envelope{}, fmt.Errorf("%w: session_id is empty", ErrInvalidPayload)
-	}
-	if ttlDays <= 0 {
-		return Envelope{}, fmt.Errorf("%w: ttl_days must be positive", ErrInvalidPayload)
-	}
-
-	return newEnvelope(
-		TypeSessionInvalidation,
-		SessionInvalidationMessageKey(sessionID),
-		SessionInvalidationPayload{
-			SessionID: sessionID,
-			TTLDays:   ttlDays,
-		},
-	)
 }
 
 func newEnvelope(eventType Type, key string, payload any) (Envelope, error) {
@@ -164,18 +129,6 @@ func (e Envelope) Validate() error {
 		}
 		if strings.TrimSpace(payload.Login) == "" {
 			return fmt.Errorf("%w: login is empty", ErrInvalidPayload)
-		}
-
-	case TypeSessionInvalidation:
-		var payload SessionInvalidationPayload
-		if err := e.PayloadAs(&payload); err != nil {
-			return err
-		}
-		if payload.SessionID == uuid.Nil() {
-			return fmt.Errorf("%w: session_id is empty", ErrInvalidPayload)
-		}
-		if payload.TTLDays <= 0 {
-			return fmt.Errorf("%w: ttl_days must be positive", ErrInvalidPayload)
 		}
 
 	default:

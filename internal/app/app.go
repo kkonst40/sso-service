@@ -24,6 +24,7 @@ import (
 	outboxservice "github.com/kkonst40/sso-service/internal/service/outbox"
 	"github.com/kkonst40/sso-service/internal/service/pwdhasher"
 	userservice "github.com/kkonst40/sso-service/internal/service/user"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 )
 
@@ -32,6 +33,7 @@ type App struct {
 	grpcServer       *grpc.Server
 	grpcPort         string
 	db               *pgxpool.Pool
+	redis            *redis.Client
 	eventProducer    *eventbus.Producer
 	outboxDispatcher *outboxservice.Dispatcher
 	outboxCtx        context.Context
@@ -45,6 +47,12 @@ func New(cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 
+	redisClient, err := SetupRedis(cfg.Redis.Host, cfg.Redis.Port, cfg.Redis.Password, cfg.Redis.DB)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	eventProducer := eventbus.NewProducer(cfg)
 
 	var (
@@ -55,7 +63,7 @@ func New(cfg *config.Config) (*App, error) {
 
 	var (
 		userRepo    = userrepo.New(db)
-		sessionRepo = sessionrepo.New(db)
+		sessionRepo = sessionrepo.New(redisClient, cfg.Refresh.TTL(), cfg.Refresh.GraceTTL())
 		outboxRepo  = outboxrepo.New(db)
 		userService = userservice.New(
 			jwtProvider,
@@ -88,11 +96,12 @@ func New(cfg *config.Config) (*App, error) {
 	authStack := middleware.CreateStack(
 		middleware.Recovery,
 		middleware.Timeout(3*time.Second),
-		middleware.Auth(jwtProvider, cfg.JWT.CookieName),
+		middleware.Auth(jwtProvider),
 	)
 
 	router.Handle("POST /login", noAuthStack(http.HandlerFunc(userHandler.Login)))
 	router.Handle("POST /register", noAuthStack(http.HandlerFunc(userHandler.Create)))
+	router.Handle("POST /refresh", noAuthStack(http.HandlerFunc(userHandler.Refresh)))
 
 	router.Handle("GET /me", authStack(http.HandlerFunc(userHandler.Me)))
 	router.Handle("POST /logout", authStack(http.HandlerFunc(userHandler.Logout)))
@@ -114,6 +123,7 @@ func New(cfg *config.Config) (*App, error) {
 		grpcServer:       grpcServer,
 		grpcPort:         cfg.GrpcPort,
 		db:               db,
+		redis:            redisClient,
 		eventProducer:    eventProducer,
 		outboxDispatcher: outboxDispatcher,
 		outboxCtx:        outboxCtx,
@@ -211,6 +221,10 @@ func (a *App) Shutdown(ctx context.Context) {
 		log.Println("Kafka producer close error", "error", err.Error())
 	}
 
+	if err := a.redis.Close(); err != nil {
+		log.Println("Redis client close error", "error", err.Error())
+	}
+
 	a.db.Close()
 }
 
@@ -237,4 +251,18 @@ func SetupDB(user, pwd, host, port, dbName string) (*pgxpool.Pool, error) {
 	}
 
 	return pool, nil
+}
+
+func SetupRedis(host, port, password string, db int) (*redis.Client, error) {
+	client := redis.NewClient(&redis.Options{
+		Addr:     fmt.Sprintf("%s:%s", host, port),
+		Password: password,
+		DB:       db,
+	})
+
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		return nil, fmt.Errorf("Failed to connect to redis %s:%s: %v", host, port, err)
+	}
+
+	return client, nil
 }
