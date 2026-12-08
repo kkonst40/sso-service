@@ -27,19 +27,53 @@ func main() {
 
 	log.Println("App initialized")
 
-	appCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGINT)
-	defer cancel()
+	appCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
+	runErrCh := make(chan error, 1)
 	go func() {
-		if err := application.Run(); err != nil {
-			log.Fatalf("App running error: %v", err.Error())
-		}
+		runErrCh <- application.Run()
 	}()
 
-	<-appCtx.Done()
+	exitCode := 0
+	runFinished := false
+
+	select {
+	case <-appCtx.Done():
+		log.Println("Application shutdown started")
+	case err := <-runErrCh:
+		runFinished = true
+		if err != nil {
+			log.Printf("App running error: %v", err)
+			exitCode = 1
+		}
+	}
+
+	// Restore default signal handling so a second signal can force exit
+	// if the graceful shutdown hangs.
+	stop()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	application.Shutdown(shutdownCtx)
+
+	if !runFinished {
+		select {
+		case err := <-runErrCh:
+			if err != nil {
+				log.Printf("App running error: %v", err)
+				exitCode = 1
+			}
+		case <-shutdownCtx.Done():
+			log.Printf("Application shutdown timeout: %v", shutdownCtx.Err())
+			exitCode = 1
+		}
+	}
+
+	log.Println("Application shutdown finished")
+
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }

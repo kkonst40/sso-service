@@ -2,8 +2,8 @@ package handler
 
 import (
 	"context"
+	"uuid"
 
-	"github.com/google/uuid"
 	pb "github.com/kkonst40/sso-service/internal/gen/user"
 )
 

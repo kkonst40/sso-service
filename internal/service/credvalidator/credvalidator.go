@@ -44,11 +44,7 @@ func (v *CredValidator) ValidateLogin(login string) bool {
 		}
 	}
 
-	if length < v.minLoginLength {
-		return false
-	}
-
-	return true
+	return length >= v.minLoginLength
 }
 
 func (v *CredValidator) ValidatePwd(pwd string) bool {
@@ -63,9 +59,5 @@ func (v *CredValidator) ValidatePwd(pwd string) bool {
 		}
 	}
 
-	if length < v.minPwdLength {
-		return false
-	}
-
-	return true
+	return length >= v.minPwdLength
 }

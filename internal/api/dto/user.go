@@ -1,6 +1,6 @@
 package dto
 
-import "github.com/google/uuid"
+import "uuid"
 
 type GetUser struct {
 	ID    uuid.UUID `json:"id"`
@@ -11,4 +11,11 @@ type GetUser struct {
 type LRUUser struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
+}
+
+// AuthResponse is the body of a login or refresh response. The refresh token
+// itself never appears here: it travels only in the HttpOnly cookie.
+type AuthResponse struct {
+	AccessToken string `json:"accessToken"`
+	ExpiresIn   int    `json:"expiresIn"`
 }

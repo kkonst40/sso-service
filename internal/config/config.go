@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 )
 
 type DBConfig struct {
@@ -15,16 +16,45 @@ type DBConfig struct {
 }
 
 type JWTConfig struct {
-	SecretKey  string
-	Issuer     string
-	Audience   string
-	CookieName string
-	ExpireDays int
+	SecretKey        string
+	Issuer           string
+	Audience         string
+	AccessTTLMinutes int
+}
+
+// RefreshConfig describes the refresh-token side of the auth flow: the
+// HttpOnly cookie that carries the opaque refresh token and the Redis TTLs
+// of the sessions behind it.
+type RefreshConfig struct {
+	CookieName   string
+	CookiePath   string
+	TTLDays      int
+	GraceSeconds int
+}
+
+func (c RefreshConfig) TTL() time.Duration {
+	return time.Duration(c.TTLDays) * 24 * time.Hour
+}
+
+func (c RefreshConfig) GraceTTL() time.Duration {
+	return time.Duration(c.GraceSeconds) * time.Second
+}
+
+type RedisConfig struct {
+	Host     string
+	Port     string
+	Password string
+	DB       int
 }
 
 type KafkaConfig struct {
 	Host string
 	Port string
+}
+
+type OutboxConfig struct {
+	PollIntervalMillis int
+	BatchSize          int
 }
 
 type CredConfig struct {
@@ -42,7 +72,10 @@ type Config struct {
 	GrpcPort string
 	DB       DBConfig
 	JWT      JWTConfig
+	Refresh  RefreshConfig
+	Redis    RedisConfig
 	Kafka    KafkaConfig
+	Outbox   OutboxConfig
 	Cred     CredConfig
 }
 
@@ -90,6 +123,31 @@ func Load() (*Config, error) {
 		return valInt
 	}
 
+	getEnvIntOrDefault := func(key string, defaultValue int) int {
+		val, ok := os.LookupEnv(key)
+		if !ok || val == "" {
+			return defaultValue
+		}
+
+		valInt, err := strconv.Atoi(val)
+		if err != nil {
+			if errNotInt == nil {
+				errNotInt = fmt.Errorf("environment variables must be integer: %s", val)
+			} else {
+				errNotInt = fmt.Errorf("%w, %s", errNotInt, val)
+			}
+			return defaultValue
+		}
+
+		return valInt
+	}
+
+	// Optional string: missing or empty is valid and yields "".
+	getEnvStringOptional := func(key string) string {
+		val, _ := os.LookupEnv(key)
+		return val
+	}
+
 	cfg := &Config{
 		Env:      getEnvString("ENV"),
 		RestPort: getEnvString("REST_PORT"),
@@ -102,15 +160,30 @@ func Load() (*Config, error) {
 			DBName:   getEnvString("POSTGRES_DB"),
 		},
 		JWT: JWTConfig{
-			SecretKey:  getEnvString("JWT_SECRET"),
-			Issuer:     getEnvString("JWT_ISSUER"),
-			Audience:   getEnvString("JWT_AUDIENCE"),
-			CookieName: getEnvString("JWT_COOKIE"),
-			ExpireDays: getEnvInt("JWT_EXPIREDAYS"),
+			SecretKey:        getEnvString("JWT_SECRET"),
+			Issuer:           getEnvString("JWT_ISSUER"),
+			Audience:         getEnvString("JWT_AUDIENCE"),
+			AccessTTLMinutes: getEnvInt("JWT_ACCESS_TTL_MINUTES"),
+		},
+		Refresh: RefreshConfig{
+			CookieName:   getEnvString("REFRESH_COOKIE"),
+			CookiePath:   getEnvString("COOKIE_PATH"),
+			TTLDays:      getEnvInt("REFRESH_TTL_DAYS"),
+			GraceSeconds: getEnvInt("REFRESH_GRACE_SECONDS"),
+		},
+		Redis: RedisConfig{
+			Host:     getEnvString("REDIS_HOST"),
+			Port:     getEnvString("REDIS_PORT"),
+			Password: getEnvStringOptional("REDIS_PASSWORD"),
+			DB:       getEnvIntOrDefault("REDIS_DB", 0),
 		},
 		Kafka: KafkaConfig{
 			Host: getEnvString("KAFKA_HOST"),
 			Port: getEnvString("KAFKA_PORT"),
+		},
+		Outbox: OutboxConfig{
+			PollIntervalMillis: getEnvIntOrDefault("OUTBOX_POLL_INTERVAL_MS", 200),
+			BatchSize:          getEnvIntOrDefault("OUTBOX_BATCH_SIZE", 100),
 		},
 		Cred: CredConfig{
 			LoginChars:     getEnvString("CRED_LOGIN_CHARS"),

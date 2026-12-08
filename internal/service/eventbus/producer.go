@@ -2,72 +2,52 @@ package eventbus
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/kkonst40/sso-service/internal/config"
-	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/kkonst40/sso-service/internal/domain/event"
+	"github.com/segmentio/kafka-go"
 )
 
 type Producer struct {
-	client *kgo.Client
+	writer *kafka.Writer
 }
 
-const topicUserEvents = "user-events"
-
-func NewProducer(cfg *config.Config) (*Producer, error) {
-	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(fmt.Sprintf("%s:%s", cfg.Kafka.Host, cfg.Kafka.Port)),
-		kgo.DefaultProduceTopic(topicUserEvents),
-		kgo.AllowAutoTopicCreation(),
-	)
-	if err != nil {
-		return nil, err
-	}
-
+func NewProducer(cfg *config.Config) *Producer {
 	return &Producer{
-		client: cl,
-	}, nil
+		writer: &kafka.Writer{
+			Addr:         kafka.TCP(fmt.Sprintf("%s:%s", cfg.Kafka.Host, cfg.Kafka.Port)),
+			Topic:        event.TopicUserEvents,
+			Balancer:     &kafka.Hash{},
+			RequiredAcks: kafka.RequireAll,
+			BatchTimeout: 10 * time.Millisecond,
+			WriteTimeout: 5 * time.Second,
+			ReadTimeout:  5 * time.Second,
+		},
+	}
 }
 
-func (p *Producer) SendLoginUpdate(ctx context.Context, userID uuid.UUID, login string) error {
-	payloadBytes, _ := json.Marshal(loginUpdatePayload{UserID: userID, Login: login})
-
-	event := eventMessage{
-		Type:      eventTypeLoginUpdate,
-		Payload:   payloadBytes,
-		CreatedAt: time.Now(),
+// Publish sends one already validated event to Kafka. Messages with the same
+// key go to the same partition, preserving per-aggregate ordering.
+func (p *Producer) Publish(ctx context.Context, key string, value []byte) error {
+	if key == "" {
+		return fmt.Errorf("publish event: message key is empty")
+	}
+	if len(value) == 0 {
+		return fmt.Errorf("publish event: message value is empty")
 	}
 
-	key := fmt.Appendf(nil, "user_%v", userID)
-	val, _ := json.Marshal(event)
-
-	return p.client.ProduceSync(ctx, &kgo.Record{
-		Key:   key,
-		Value: val,
-	}).FirstErr()
-}
-
-func (p *Producer) SendSessionInvalidation(ctx context.Context, sessionID uuid.UUID, ttlDays int) error {
-	payloadBytes, _ := json.Marshal(sessionInvalidationPayload{SessionID: sessionID, TTLDays: ttlDays})
-
-	event := eventMessage{
-		Type:      eventTypeSessionInvalidation,
-		Payload:   payloadBytes,
-		CreatedAt: time.Now(),
+	if err := p.writer.WriteMessages(ctx, kafka.Message{
+		Key:   []byte(key),
+		Value: value,
+	}); err != nil {
+		return fmt.Errorf("write message with key %q: %w", key, err)
 	}
 
-	val, _ := json.Marshal(event)
-	key := fmt.Appendf(nil, "session_%v", sessionID)
-
-	return p.client.ProduceSync(ctx, &kgo.Record{
-		Key:   key,
-		Value: val,
-	}).FirstErr()
+	return nil
 }
 
-func (p *Producer) Close() {
-	p.client.Close()
+func (p *Producer) Close() error {
+	return p.writer.Close()
 }
