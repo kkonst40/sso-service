@@ -26,7 +26,8 @@ type UserService interface {
 	Exist(ctx context.Context, IDs []uuid.UUID) ([]uuid.UUID, error)
 	GetIDsByLogins(ctx context.Context, userLogins []string) ([]model.UserInfo, error)
 	GetLoginsByIDs(ctx context.Context, userIDs []uuid.UUID) ([]model.UserInfo, error)
-	Login(ctx context.Context, login string, password string, deviceID uuid.UUID) (string, error)
+	Login(ctx context.Context, login string, password string, deviceID uuid.UUID) (*model.AuthTokens, error)
+	Refresh(ctx context.Context, refreshToken string) (*model.AuthTokens, error)
 	Logout(ctx context.Context, ID uuid.UUID, deviceID uuid.UUID) error
 	LogoutAll(ctx context.Context, ID uuid.UUID) error
 	UpdateLogin(ctx context.Context, ID uuid.UUID, newLogin string) error
@@ -62,7 +63,7 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.userService.Login(ctx, req.Login, req.Password, deviceID)
+	tokens, err := h.userService.Login(ctx, req.Login, req.Password, deviceID)
 	if err != nil {
 		log.Println(err)
 		errMsg, errCode := errs.MapError(err)
@@ -70,17 +71,35 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     h.cfg.JWT.CookieName,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   false, // false только для localhost без https
-		SameSite: http.SameSiteLaxMode,
-		Expires:  time.Now().Add(60 * 24 * time.Hour),
+	h.setRefreshCookie(w, tokens.RefreshToken)
+	writeJSON(w, http.StatusOK, dto.AuthResponse{
+		AccessToken: tokens.AccessToken,
+		ExpiresIn:   tokens.ExpiresIn,
 	})
+}
 
-	w.WriteHeader(http.StatusNoContent)
+// Refresh exchanges the refresh token from the HttpOnly cookie for a new
+// access token. The refresh token is rotated and re-issued as a new cookie.
+func (h *UserHandler) Refresh(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(h.cfg.Refresh.CookieName)
+	if err != nil || cookie.Value == "" {
+		http.Error(w, "Invalid refresh token", http.StatusUnauthorized)
+		return
+	}
+
+	tokens, err := h.userService.Refresh(r.Context(), cookie.Value)
+	if err != nil {
+		log.Println(err)
+		errMsg, errCode := errs.MapError(err)
+		http.Error(w, errMsg, errCode)
+		return
+	}
+
+	h.setRefreshCookie(w, tokens.RefreshToken)
+	writeJSON(w, http.StatusOK, dto.AuthResponse{
+		AccessToken: tokens.AccessToken,
+		ExpiresIn:   tokens.ExpiresIn,
+	})
 }
 
 func (h *UserHandler) Logout(w http.ResponseWriter, r *http.Request) {
@@ -98,17 +117,41 @@ func (h *UserHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	h.clearRefreshCookie(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *UserHandler) setRefreshCookie(w http.ResponseWriter, refreshToken string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     h.cfg.JWT.CookieName,
+		Name:     h.cfg.Refresh.CookieName,
+		Value:    refreshToken,
+		Path:     h.cfg.Refresh.CookiePath,
+		HttpOnly: true,
+		Secure:   false, // false только для localhost без https
+		SameSite: http.SameSiteLaxMode,
+		Expires:  time.Now().Add(h.cfg.Refresh.TTL()),
+	})
+}
+
+func (h *UserHandler) clearRefreshCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     h.cfg.Refresh.CookieName,
 		Value:    "",
-		Path:     "/",
+		Path:     h.cfg.Refresh.CookiePath,
 		HttpOnly: true,
 		Secure:   false, // false только для localhost без https
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
+}
 
-	w.WriteHeader(http.StatusNoContent)
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Println(err)
+	}
 }
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {

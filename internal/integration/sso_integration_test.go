@@ -18,11 +18,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
 	tckafka "github.com/testcontainers/testcontainers-go/modules/kafka"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
 	"github.com/kkonst40/sso-service/internal/config"
+	errs "github.com/kkonst40/sso-service/internal/domain/errors"
 	"github.com/kkonst40/sso-service/internal/domain/event"
 	"github.com/kkonst40/sso-service/internal/domain/model"
 	outboxrepo "github.com/kkonst40/sso-service/internal/repo/outbox"
@@ -36,8 +39,10 @@ import (
 var (
 	testPool       *pgxpool.Pool
 	testBrokers    []string
+	testRedis      *goredis.Client
 	kafkaContainer *tckafka.KafkaContainer
 	pgContainer    *postgres.PostgresContainer
+	redisContainer *tcredis.RedisContainer
 )
 
 func TestMain(m *testing.M) {
@@ -71,6 +76,19 @@ func TestMain(m *testing.M) {
 		log.Fatalf("create postgres pool: %v", err)
 	}
 
+	redisContainer, err = tcredis.Run(ctx, "redis:8-alpine")
+	if err != nil {
+		log.Fatalf("start redis container: %v", err)
+	}
+	redisAddr, err := redisContainer.Endpoint(ctx, "")
+	if err != nil {
+		log.Fatalf("get redis endpoint: %v", err)
+	}
+	testRedis = goredis.NewClient(&goredis.Options{Addr: redisAddr})
+	if err := testRedis.Ping(ctx).Err(); err != nil {
+		log.Fatalf("ping redis: %v", err)
+	}
+
 	kafkaContainer, err = tckafka.Run(
 		ctx,
 		"confluentinc/confluent-local:7.5.0",
@@ -91,11 +109,15 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	testPool.Close()
+	_ = testRedis.Close()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 	if err := kafkaContainer.Terminate(shutdownCtx); err != nil {
 		log.Printf("terminate kafka container: %v", err)
+	}
+	if err := redisContainer.Terminate(shutdownCtx); err != nil {
+		log.Printf("terminate redis container: %v", err)
 	}
 	if err := pgContainer.Terminate(shutdownCtx); err != nil {
 		log.Printf("terminate postgres container: %v", err)
@@ -317,74 +339,202 @@ func TestUpdateLoginRollsBackWhenOutboxInsertFails(t *testing.T) {
 	}
 }
 
-func TestLogoutWritesSessionInvalidationOutbox(t *testing.T) {
+// --- sessions (Redis) ---
+
+func newSessionRepo(t *testing.T, ttl, graceTTL time.Duration) *sessionrepo.Repo {
+	t.Helper()
+
+	return sessionrepo.New(testRedis, ttl, graceTTL)
+}
+
+func TestSessionRotateIssuesNewToken(t *testing.T) {
 	ctx := context.Background()
 
-	user := createUser(t, uniqueLogin("logout"))
-	sessionRepo := sessionrepo.New(testPool)
+	repo := newSessionRepo(t, time.Hour, 30*time.Second)
+	userID, deviceID := uuid.New(), uuid.New()
 
-	session := &model.Session{
-		ID:       uuid.New(),
-		UserID:   user.ID,
-		DeviceID: uuid.New(),
-	}
-	if err := sessionRepo.Create(ctx, session); err != nil {
+	sid, refreshToken, err := repo.Create(ctx, userID, deviceID)
+	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 
-	var outboxID uuid.UUID
-	buildEvent := func(sessionID uuid.UUID) (event.Envelope, error) {
-		evt, err := event.NewSessionInvalidation(sessionID, 30)
-		if err != nil {
-			return event.Envelope{}, err
-		}
-		outboxID = evt.ID
-		return evt, nil
-	}
-
-	deletedSessionID, err := sessionRepo.DeleteWithOutbox(ctx, user.ID, session.DeviceID, buildEvent)
+	session, newToken, err := repo.Rotate(ctx, refreshToken)
 	if err != nil {
-		t.Fatalf("DeleteWithOutbox() error = %v", err)
+		t.Fatalf("rotate session: %v", err)
 	}
-	if deletedSessionID != session.ID {
-		t.Fatalf("deleted session id = %s, want %s", deletedSessionID, session.ID)
+	if session.ID != sid {
+		t.Fatalf("session id = %s, want %s", session.ID, sid)
+	}
+	if session.UserID != userID {
+		t.Fatalf("session user = %s, want %s", session.UserID, userID)
+	}
+	if session.DeviceID != deviceID {
+		t.Fatalf("session device = %s, want %s", session.DeviceID, deviceID)
+	}
+	if newToken == "" || newToken == refreshToken {
+		t.Fatal("rotate did not issue a distinct new token")
 	}
 
-	var sessions int
-	if err := testPool.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE id = $1", session.ID).Scan(&sessions); err != nil {
-		t.Fatalf("count sessions: %v", err)
-	}
-	if sessions != 0 {
-		t.Fatalf("sessions = %d, want 0", sessions)
-	}
-
-	var (
-		eventType  string
-		messageKey string
-		payload    []byte
-	)
-	err = testPool.QueryRow(ctx, `
-		SELECT event_type, message_key, payload
-		FROM outbox
-		WHERE id = $1
-	`, outboxID).Scan(&eventType, &messageKey, &payload)
+	// The chain must continue with the new token.
+	_, chainedToken, err := repo.Rotate(ctx, newToken)
 	if err != nil {
-		t.Fatalf("query outbox event: %v", err)
+		t.Fatalf("rotate with the new token: %v", err)
+	}
+	if chainedToken == "" || chainedToken == newToken {
+		t.Fatal("second rotation did not issue a distinct token")
+	}
+}
+
+func TestSessionRotationGraceReturnsSameToken(t *testing.T) {
+	ctx := context.Background()
+
+	repo := newSessionRepo(t, time.Hour, 30*time.Second)
+	userID, deviceID := uuid.New(), uuid.New()
+
+	_, refreshToken, err := repo.Create(ctx, userID, deviceID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
 	}
 
-	if eventType != string(event.TypeSessionInvalidation) {
-		t.Fatalf("event type = %q, want %q", eventType, event.TypeSessionInvalidation)
-	}
-	if messageKey != event.SessionInvalidationMessageKey(session.ID) {
-		t.Fatalf("message key = %q, want %q", messageKey, event.SessionInvalidationMessageKey(session.ID))
+	// Tab A rotates the shared token.
+	_, tabAToken, err := repo.Rotate(ctx, refreshToken)
+	if err != nil {
+		t.Fatalf("rotate session (tab A): %v", err)
 	}
 
-	var invalidation event.SessionInvalidationPayload
-	if err := json.Unmarshal(payload, &invalidation); err != nil {
-		t.Fatalf("unmarshal outbox payload: %v", err)
+	// Tab B presents the same old token inside the grace window: it must
+	// converge on the token tab A received, not start a second chain.
+	_, tabBToken, err := repo.Rotate(ctx, refreshToken)
+	if err != nil {
+		t.Fatalf("rotate session (tab B): %v", err)
 	}
-	if invalidation.SessionID != session.ID || invalidation.TTLDays != 30 {
-		t.Fatalf("payload = %+v", invalidation)
+	if tabAToken != tabBToken {
+		t.Fatalf("tabs diverged: tab A = %q, tab B = %q", tabAToken, tabBToken)
+	}
+}
+
+func TestSessionRotationReuseRevokesAllUserSessions(t *testing.T) {
+	ctx := context.Background()
+
+	grace := 100 * time.Millisecond
+	repo := newSessionRepo(t, time.Hour, grace)
+	userID := uuid.New()
+	deviceA, deviceB := uuid.New(), uuid.New()
+
+	_, tokenA, err := repo.Create(ctx, userID, deviceA)
+	if err != nil {
+		t.Fatalf("create session A: %v", err)
+	}
+	_, tokenB, err := repo.Create(ctx, userID, deviceB)
+	if err != nil {
+		t.Fatalf("create session B: %v", err)
+	}
+
+	_, newTokenA, err := repo.Rotate(ctx, tokenA)
+	if err != nil {
+		t.Fatalf("rotate session A: %v", err)
+	}
+	// Wait for the grace window to close, then replay the rotated-out token.
+	time.Sleep(2 * grace)
+
+	_, _, err = repo.Rotate(ctx, tokenA)
+	if !errors.Is(err, errs.ErrTokenReuse) {
+		t.Fatalf("rotate with a replayed token error = %v, want ErrTokenReuse", err)
+	}
+
+	// The whole session family must be revoked: the rotated token, the
+	// current one and the other device's session. The replayed token keeps
+	// reporting ErrTokenReuse as long as its tombstone lives.
+	if _, _, err := repo.Rotate(ctx, newTokenA); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate after reuse with the current token error = %v, want ErrInvalidRefreshToken", err)
+	}
+	if _, _, err := repo.Rotate(ctx, tokenB); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate after reuse with the device B token error = %v, want ErrInvalidRefreshToken", err)
+	}
+	if _, _, err := repo.Rotate(ctx, tokenA); !errors.Is(err, errs.ErrTokenReuse) {
+		t.Fatalf("replay after reuse error = %v, want ErrTokenReuse", err)
+	}
+}
+
+func TestSessionRotateWithUnknownToken(t *testing.T) {
+	ctx := context.Background()
+
+	repo := newSessionRepo(t, time.Hour, 30*time.Second)
+
+	if _, _, err := repo.Rotate(ctx, ""); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate with empty token error = %v, want ErrInvalidRefreshToken", err)
+	}
+
+	if _, _, err := repo.Rotate(ctx, "not-a-real-token"); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate with garbage token error = %v, want ErrInvalidRefreshToken", err)
+	}
+}
+
+func TestSessionCreateReplacesSameDeviceSession(t *testing.T) {
+	ctx := context.Background()
+
+	repo := newSessionRepo(t, time.Hour, 30*time.Second)
+	userID, deviceID := uuid.New(), uuid.New()
+
+	_, oldToken, err := repo.Create(ctx, userID, deviceID)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	sid, newToken, err := repo.Create(ctx, userID, deviceID)
+	if err != nil {
+		t.Fatalf("re-create session: %v", err)
+	}
+
+	if _, _, err := repo.Rotate(ctx, oldToken); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate with the replaced token error = %v, want ErrInvalidRefreshToken", err)
+	}
+
+	session, _, err := repo.Rotate(ctx, newToken)
+	if err != nil {
+		t.Fatalf("rotate with the fresh token: %v", err)
+	}
+	if session.ID != sid {
+		t.Fatalf("session id = %s, want %s", session.ID, sid)
+	}
+}
+
+func TestSessionLogoutDeletesSessions(t *testing.T) {
+	ctx := context.Background()
+
+	repo := newSessionRepo(t, time.Hour, 30*time.Second)
+	userID := uuid.New()
+	deviceA, deviceB := uuid.New(), uuid.New()
+
+	_, tokenA, err := repo.Create(ctx, userID, deviceA)
+	if err != nil {
+		t.Fatalf("create session A: %v", err)
+	}
+	_, tokenB, err := repo.Create(ctx, userID, deviceB)
+	if err != nil {
+		t.Fatalf("create session B: %v", err)
+	}
+
+	// Per-device logout kills only that device's session.
+	if err := repo.Delete(ctx, userID, deviceA); err != nil {
+		t.Fatalf("delete session A: %v", err)
+	}
+	if _, _, err := repo.Rotate(ctx, tokenA); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate after logout error = %v, want ErrInvalidRefreshToken", err)
+	}
+	if _, _, err := repo.Rotate(ctx, tokenB); err != nil {
+		t.Fatalf("rotate with the surviving session B: %v", err)
+	}
+
+	// Logout everywhere kills the rest; both logouts are idempotent.
+	if err := repo.DeleteAll(ctx, userID); err != nil {
+		t.Fatalf("delete all sessions: %v", err)
+	}
+	if err := repo.DeleteAll(ctx, userID); err != nil {
+		t.Fatalf("delete all sessions again: %v", err)
+	}
+	if _, _, err := repo.Rotate(ctx, tokenB); !errors.Is(err, errs.ErrInvalidRefreshToken) {
+		t.Fatalf("rotate after logout everywhere error = %v, want ErrInvalidRefreshToken", err)
 	}
 }
 

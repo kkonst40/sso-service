@@ -39,7 +39,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Database open error: %v", err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			log.Printf("Database close error: %v", err)
+		}
+	}()
 
 	db.SetMaxOpenConns(1)
 
