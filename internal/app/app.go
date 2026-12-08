@@ -233,7 +233,7 @@ func SetupDB(user, pwd, host, port, dbName string) (*pgxpool.Pool, error) {
 
 	poolCfg, err := pgxpool.ParseConfig(dbUrl)
 	if err != nil {
-		return nil, fmt.Errorf("Error parsing db config: %v", err)
+		return nil, fmt.Errorf("failed to parse db config: %w", err)
 	}
 
 	poolCfg.MaxConns = 25
@@ -242,12 +242,12 @@ func SetupDB(user, pwd, host, port, dbName string) (*pgxpool.Pool, error) {
 
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
-		return nil, fmt.Errorf("Error creating db object: %v", err)
+		return nil, fmt.Errorf("failed to create db object: %w", err)
 	}
 
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("Failed to connect to the database: %v", err)
+		return nil, fmt.Errorf("failed to connect to the database: %w", err)
 	}
 
 	return pool, nil
@@ -261,7 +261,7 @@ func SetupRedis(host, port, password string, db int) (*redis.Client, error) {
 	})
 
 	if err := client.Ping(context.Background()).Err(); err != nil {
-		return nil, fmt.Errorf("Failed to connect to redis %s:%s: %v", host, port, err)
+		return nil, fmt.Errorf("failed to connect to redis %s:%s: %w", host, port, err)
 	}
 
 	return client, nil
