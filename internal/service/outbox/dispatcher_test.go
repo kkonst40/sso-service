@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/kkonst40/sso-service/internal/domain/event"
-	outboxrepo "github.com/kkonst40/sso-service/internal/repo/outbox"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
+	outboxrepo "github.com/kkonst40/svc-sso/internal/repo/outbox"
 )
 
 type fakeRepo struct {
@@ -61,7 +61,7 @@ func TestDispatcherPublishesAndMarksEvent(t *testing.T) {
 	t.Parallel()
 
 	userID := uuid.MustParse("0197c1a2-7d3f-7c4b-9a11-3f4f6c8a2b10")
-	evt, err := event.NewLoginUpdate(userID, "alice")
+	evt, err := event.NewLoginUpdate(userID, "alice", 1)
 	require.NoError(t, err)
 
 	repo := &fakeRepo{records: []outboxrepo.Record{{Event: evt, Attempts: 1}}}
@@ -83,7 +83,7 @@ func TestDispatcherPublishesAndMarksEvent(t *testing.T) {
 func TestDispatcherMarksFailedWhenPublishFails(t *testing.T) {
 	t.Parallel()
 
-	evt, err := event.NewLoginUpdate(uuid.New(), "alice")
+	evt, err := event.NewLoginUpdate(uuid.New(), "alice", 1)
 	require.NoError(t, err)
 
 	repo := &fakeRepo{records: []outboxrepo.Record{{Event: evt, Attempts: 2}}}

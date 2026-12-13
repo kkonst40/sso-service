@@ -8,11 +8,11 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/kkonst40/sso-service/internal/api/dto"
-	"github.com/kkonst40/sso-service/internal/config"
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/model"
-	"github.com/kkonst40/sso-service/internal/service/auth"
+	"github.com/kkonst40/svc-sso/internal/api/dto"
+	"github.com/kkonst40/svc-sso/internal/config"
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
+	"github.com/kkonst40/svc-sso/internal/service/auth"
 )
 
 type UserHandler struct {
@@ -30,8 +30,8 @@ type UserService interface {
 	Refresh(ctx context.Context, refreshToken string) (*model.AuthTokens, error)
 	Logout(ctx context.Context, ID uuid.UUID, deviceID uuid.UUID) error
 	LogoutAll(ctx context.Context, ID uuid.UUID) error
-	UpdateLogin(ctx context.Context, ID uuid.UUID, newLogin string) error
-	UpdatePassword(ctx context.Context, ID uuid.UUID, newPwd string) error
+	UpdateLogin(ctx context.Context, ID uuid.UUID, newLogin, currentPassword string) error
+	UpdatePassword(ctx context.Context, ID uuid.UUID, currentPwd, newPwd string) error
 }
 
 func New(userService UserService, cfg *config.Config) *UserHandler {
@@ -188,7 +188,7 @@ func (h *UserHandler) UpdateLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.userService.UpdateLogin(ctx, requesterID, req.Login)
+	err = h.userService.UpdateLogin(ctx, requesterID, req.Login, req.Password)
 	if err != nil {
 		log.Println(err)
 		errMsg, errCode := errs.MapError(err)
@@ -203,7 +203,7 @@ func (h *UserHandler) UpdatePassword(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	requesterID := auth.GetUserID(ctx)
 
-	var req dto.LRUUser
+	var req dto.UpdatePasswordRequest
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
 		log.Println(err)
@@ -211,7 +211,7 @@ func (h *UserHandler) UpdatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.userService.UpdatePassword(r.Context(), requesterID, req.Password)
+	err = h.userService.UpdatePassword(r.Context(), requesterID, req.CurrentPassword, req.NewPassword)
 	if err != nil {
 		log.Println(err)
 		errMsg, errCode := errs.MapError(err)

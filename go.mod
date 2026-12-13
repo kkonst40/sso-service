@@ -1,4 +1,4 @@
-module github.com/kkonst40/sso-service
+module github.com/kkonst40/svc-sso
 
 go 1.27.1
 

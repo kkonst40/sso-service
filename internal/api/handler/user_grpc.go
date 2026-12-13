@@ -4,7 +4,7 @@ import (
 	"context"
 	"uuid"
 
-	pb "github.com/kkonst40/sso-service/internal/gen/user"
+	pb "github.com/kkonst40/svc-sso/internal/gen/user"
 )
 
 type UserGRPCHandler struct {
@@ -57,8 +57,9 @@ func (s *UserGRPCHandler) GetUsersLogins(ctx context.Context, req *pb.GetUsersLo
 	pbUsers := make([]*pb.UserInfo, 0, len(usersData))
 	for _, u := range usersData {
 		pbUsers = append(pbUsers, &pb.UserInfo{
-			Id:    u.ID.String(),
-			Login: u.Login,
+			Id:           u.ID.String(),
+			Login:        u.Login,
+			LoginVersion: u.LoginVersion,
 		})
 	}
 
@@ -76,8 +77,9 @@ func (s *UserGRPCHandler) GetUsersIDs(ctx context.Context, req *pb.GetUsersIDsRe
 	pbUsers := make([]*pb.UserInfo, 0, len(usersData))
 	for _, u := range usersData {
 		pbUsers = append(pbUsers, &pb.UserInfo{
-			Id:    u.ID.String(),
-			Login: u.Login,
+			Id:           u.ID.String(),
+			Login:        u.Login,
+			LoginVersion: u.LoginVersion,
 		})
 	}
 

@@ -49,8 +49,9 @@ type Envelope struct {
 
 // LoginUpdatePayload is the payload of a TypeLoginUpdate event.
 type LoginUpdatePayload struct {
-	UserID uuid.UUID `json:"user_id"`
-	Login  string    `json:"login"`
+	UserID       uuid.UUID `json:"user_id"`
+	Login        string    `json:"login"`
+	LoginVersion int64     `json:"login_version,omitempty"`
 }
 
 // LoginUpdateMessageKey returns the Kafka key for a login update event.
@@ -59,17 +60,21 @@ func LoginUpdateMessageKey(userID uuid.UUID) string {
 }
 
 // NewLoginUpdate builds a TypeLoginUpdate event.
-func NewLoginUpdate(userID uuid.UUID, login string) (Envelope, error) {
+func NewLoginUpdate(userID uuid.UUID, login string, loginVersion int64) (Envelope, error) {
 	if userID == uuid.Nil() {
 		return Envelope{}, fmt.Errorf("%w: user_id is empty", ErrInvalidPayload)
 	}
 	if strings.TrimSpace(login) == "" {
 		return Envelope{}, fmt.Errorf("%w: login is empty", ErrInvalidPayload)
 	}
+	if loginVersion <= 0 {
+		return Envelope{}, fmt.Errorf("%w: login_version must be positive", ErrInvalidPayload)
+	}
 
 	return newEnvelope(TypeLoginUpdate, LoginUpdateMessageKey(userID), LoginUpdatePayload{
-		UserID: userID,
-		Login:  login,
+		UserID:       userID,
+		Login:        login,
+		LoginVersion: loginVersion,
 	})
 }
 
@@ -129,6 +134,9 @@ func (e Envelope) Validate() error {
 		}
 		if strings.TrimSpace(payload.Login) == "" {
 			return fmt.Errorf("%w: login is empty", ErrInvalidPayload)
+		}
+		if payload.LoginVersion < 0 {
+			return fmt.Errorf("%w: login_version must not be negative", ErrInvalidPayload)
 		}
 
 	default:

@@ -9,9 +9,9 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/event"
-	"github.com/kkonst40/sso-service/internal/repo"
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
+	"github.com/kkonst40/svc-sso/internal/repo"
 )
 
 // Record is a pending outbox row claimed by the dispatcher.

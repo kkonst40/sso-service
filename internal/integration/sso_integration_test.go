@@ -24,16 +24,16 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
-	"github.com/kkonst40/sso-service/internal/config"
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/event"
-	"github.com/kkonst40/sso-service/internal/domain/model"
-	outboxrepo "github.com/kkonst40/sso-service/internal/repo/outbox"
-	sessionrepo "github.com/kkonst40/sso-service/internal/repo/session"
-	userrepo "github.com/kkonst40/sso-service/internal/repo/user"
-	"github.com/kkonst40/sso-service/internal/service/eventbus"
-	outboxservice "github.com/kkonst40/sso-service/internal/service/outbox"
-	"github.com/kkonst40/sso-service/migrations"
+	"github.com/kkonst40/svc-sso/internal/config"
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
+	outboxrepo "github.com/kkonst40/svc-sso/internal/repo/outbox"
+	sessionrepo "github.com/kkonst40/svc-sso/internal/repo/session"
+	userrepo "github.com/kkonst40/svc-sso/internal/repo/user"
+	"github.com/kkonst40/svc-sso/internal/service/eventbus"
+	outboxservice "github.com/kkonst40/svc-sso/internal/service/outbox"
+	"github.com/kkonst40/svc-sso/migrations"
 )
 
 var (
@@ -247,22 +247,24 @@ func TestUpdateLoginWritesOutboxAtomically(t *testing.T) {
 	userRepo := userrepo.New(testPool)
 
 	newLogin := uniqueLogin("renamed")
-	evt, err := event.NewLoginUpdate(user.ID, newLogin)
-	if err != nil {
-		t.Fatalf("create login update event: %v", err)
+	if err := userRepo.UpdateLoginWithOutbox(ctx, user.ID, newLogin); err != nil {
+		t.Fatalf("UpdateLoginWithOutbox() error = %v", err)
 	}
 
-	user.Login = newLogin
-	if err := userRepo.UpdateWithOutbox(ctx, user, evt); err != nil {
-		t.Fatalf("UpdateWithOutbox() error = %v", err)
-	}
-
-	var storedLogin string
-	if err := testPool.QueryRow(ctx, "SELECT login FROM users WHERE id = $1", user.ID).Scan(&storedLogin); err != nil {
+	var (
+		storedLogin   string
+		storedVersion int64
+	)
+	if err := testPool.QueryRow(ctx, `
+		SELECT login, login_version FROM users WHERE id = $1
+	`, user.ID).Scan(&storedLogin, &storedVersion); err != nil {
 		t.Fatalf("query user login: %v", err)
 	}
 	if storedLogin != newLogin {
 		t.Fatalf("stored login = %q, want %q", storedLogin, newLogin)
+	}
+	if storedVersion != 1 {
+		t.Fatalf("login_version = %d, want 1", storedVersion)
 	}
 
 	var (
@@ -271,11 +273,13 @@ func TestUpdateLoginWritesOutboxAtomically(t *testing.T) {
 		payload    []byte
 		published  bool
 	)
-	err = testPool.QueryRow(ctx, `
+	err := testPool.QueryRow(ctx, `
 		SELECT event_type, message_key, payload, published_at IS NOT NULL
 		FROM outbox
-		WHERE id = $1
-	`, evt.ID).Scan(&eventType, &messageKey, &payload, &published)
+		WHERE message_key = $1
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, event.LoginUpdateMessageKey(user.ID)).Scan(&eventType, &messageKey, &payload, &published)
 	if err != nil {
 		t.Fatalf("query outbox event: %v", err)
 	}
@@ -294,8 +298,29 @@ func TestUpdateLoginWritesOutboxAtomically(t *testing.T) {
 	if err := json.Unmarshal(payload, &loginPayload); err != nil {
 		t.Fatalf("unmarshal outbox payload: %v", err)
 	}
-	if loginPayload.UserID != user.ID || loginPayload.Login != newLogin {
+	if loginPayload.UserID != user.ID || loginPayload.Login != newLogin || loginPayload.LoginVersion != 1 {
 		t.Fatalf("payload = %+v", loginPayload)
+	}
+}
+
+func TestUpdateLoginRejectsTakenLogin(t *testing.T) {
+	ctx := context.Background()
+
+	existing := createUser(t, uniqueLogin("taken"))
+	user := createUser(t, uniqueLogin("moving"))
+	userRepo := userrepo.New(testPool)
+
+	err := userRepo.UpdateLoginWithOutbox(ctx, user.ID, existing.Login)
+	if !errors.Is(err, errs.ErrLoginExists) {
+		t.Fatalf("UpdateLoginWithOutbox() error = %v, want ErrLoginExists", err)
+	}
+
+	var storedLogin string
+	if err := testPool.QueryRow(ctx, "SELECT login FROM users WHERE id = $1", user.ID).Scan(&storedLogin); err != nil {
+		t.Fatalf("query user login: %v", err)
+	}
+	if storedLogin == existing.Login {
+		t.Fatal("taken login was persisted")
 	}
 }
 
@@ -546,14 +571,15 @@ func TestDispatcherPublishesOutboxEventToKafka(t *testing.T) {
 
 	user := createUser(t, uniqueLogin("kafka"))
 	newLogin := uniqueLogin("kafkarenamed")
-	evt, err := event.NewLoginUpdate(user.ID, newLogin)
-	if err != nil {
-		t.Fatalf("create login update event: %v", err)
+	if err := userrepo.New(testPool).UpdateLoginWithOutbox(ctx, user.ID, newLogin); err != nil {
+		t.Fatalf("UpdateLoginWithOutbox() error = %v", err)
 	}
 
-	user.Login = newLogin
-	if err := userrepo.New(testPool).UpdateWithOutbox(ctx, user, evt); err != nil {
-		t.Fatalf("UpdateWithOutbox() error = %v", err)
+	var evtID uuid.UUID
+	if err := testPool.QueryRow(ctx, `
+		SELECT id FROM outbox WHERE message_key = $1 ORDER BY created_at DESC LIMIT 1
+	`, event.LoginUpdateMessageKey(user.ID)).Scan(&evtID); err != nil {
+		t.Fatalf("query outbox event ID: %v", err)
 	}
 
 	producer := eventbus.NewProducer(kafkaConfig(t))
@@ -607,7 +633,7 @@ func TestDispatcherPublishesOutboxEventToKafka(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		if decoded.ID == evt.ID {
+		if decoded.ID == evtID {
 			message = msg
 			break
 		}
@@ -629,13 +655,13 @@ func TestDispatcherPublishesOutboxEventToKafka(t *testing.T) {
 	if err := decoded.PayloadAs(&payload); err != nil {
 		t.Fatalf("decode event payload: %v", err)
 	}
-	if payload.UserID != user.ID || payload.Login != newLogin {
+	if payload.UserID != user.ID || payload.Login != newLogin || payload.LoginVersion != 1 {
 		t.Fatalf("payload = %+v", payload)
 	}
 
 	waitFor(t, 10*time.Second, func() bool {
 		var published bool
-		err := testPool.QueryRow(ctx, "SELECT published_at IS NOT NULL FROM outbox WHERE id = $1", evt.ID).Scan(&published)
+		err := testPool.QueryRow(ctx, "SELECT published_at IS NOT NULL FROM outbox WHERE id = $1", evtID).Scan(&published)
 		return err == nil && published
 	}, "outbox event was not marked as published")
 }

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/kkonst40/sso-service/internal/config"
-	"github.com/kkonst40/sso-service/internal/domain/event"
+	"github.com/kkonst40/svc-sso/internal/config"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
 	"github.com/segmentio/kafka-go"
 )
 

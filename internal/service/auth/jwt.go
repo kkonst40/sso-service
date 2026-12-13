@@ -6,8 +6,8 @@ import (
 	"uuid"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/kkonst40/sso-service/internal/config"
-	"github.com/kkonst40/sso-service/internal/domain/model"
+	"github.com/kkonst40/svc-sso/internal/config"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
 )
 
 type ctxKey struct{}
