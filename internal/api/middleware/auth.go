@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/kkonst40/sso-service/internal/service/auth"
+	"github.com/kkonst40/svc-sso/internal/service/auth"
 )
 
 // Auth authenticates requests by the access JWT in the Authorization header.

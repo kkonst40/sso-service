@@ -1,6 +1,6 @@
 package credvalidator
 
-import "github.com/kkonst40/sso-service/internal/config"
+import "github.com/kkonst40/svc-sso/internal/config"
 
 type CredValidator struct {
 	loginChars     map[rune]struct{}

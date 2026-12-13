@@ -8,8 +8,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kkonst40/sso-service/internal/app"
-	"github.com/kkonst40/sso-service/internal/config"
+	"github.com/kkonst40/svc-sso/internal/app"
+	"github.com/kkonst40/svc-sso/internal/config"
 )
 
 func main() {

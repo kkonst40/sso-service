@@ -13,7 +13,7 @@ func TestLoginUpdateRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	userID := uuid.MustParse("0197c1a2-7d3f-7c4b-9a11-3f4f6c8a2b10")
-	event, err := NewLoginUpdate(userID, "new_login")
+	event, err := NewLoginUpdate(userID, "new_login", 3)
 	require.NoError(t, err)
 
 	require.Equal(t, LoginUpdateMessageKey(userID), event.Key)
@@ -38,6 +38,7 @@ func TestLoginUpdateRoundTrip(t *testing.T) {
 	require.NoError(t, decoded.PayloadAs(&payload))
 	require.Equal(t, userID, payload.UserID)
 	require.Equal(t, "new_login", payload.Login)
+	require.Equal(t, int64(3), payload.LoginVersion)
 }
 
 func TestDecodeErrors(t *testing.T) {
@@ -128,9 +129,12 @@ func TestNewEventValidation(t *testing.T) {
 
 	userID := uuid.New()
 
-	_, err := NewLoginUpdate(uuid.Nil(), "alice")
+	_, err := NewLoginUpdate(uuid.Nil(), "alice", 1)
 	require.ErrorIs(t, err, ErrInvalidPayload)
 
-	_, err = NewLoginUpdate(userID, "  ")
+	_, err = NewLoginUpdate(userID, "  ", 1)
+	require.ErrorIs(t, err, ErrInvalidPayload)
+
+	_, err = NewLoginUpdate(userID, "alice", 0)
 	require.ErrorIs(t, err, ErrInvalidPayload)
 }

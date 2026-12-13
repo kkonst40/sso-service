@@ -1,0 +1,21 @@
+FROM golang:1.27-alpine3.23 AS builder
+
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    sh -c 'for attempt in 1 2 3 4 5; do go mod download && exit 0; echo "go mod download failed (attempt $attempt), retrying..."; sleep 3; done; exit 1'
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -a -o server ./cmd/server/main.go && \
+    CGO_ENABLED=0 GOOS=linux go build -a -o migrate ./cmd/migrate/main.go
+
+FROM alpine:3.23
+
+WORKDIR /app
+COPY --from=builder /app/server .
+COPY --from=builder /app/migrate .
+CMD ["./server"]

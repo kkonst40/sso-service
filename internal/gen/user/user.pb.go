@@ -113,6 +113,7 @@ type UserInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Login         string                 `protobuf:"bytes,2,opt,name=login,proto3" json:"login,omitempty"`
+	LoginVersion  int64                  `protobuf:"varint,3,opt,name=login_version,json=loginVersion,proto3" json:"login_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -159,6 +160,13 @@ func (x *UserInfo) GetLogin() string {
 		return x.Login
 	}
 	return ""
+}
+
+func (x *UserInfo) GetLoginVersion() int64 {
+	if x != nil {
+		return x.LoginVersion
+	}
+	return 0
 }
 
 type GetUsersLoginsRequest struct {
@@ -346,10 +354,11 @@ const file_user_proto_rawDesc = "" +
 	"\fExistRequest\x12\x10\n" +
 	"\x03ids\x18\x01 \x03(\tR\x03ids\"2\n" +
 	"\rExistResponse\x12!\n" +
-	"\fexisting_ids\x18\x01 \x03(\tR\vexistingIds\"0\n" +
+	"\fexisting_ids\x18\x01 \x03(\tR\vexistingIds\"U\n" +
 	"\bUserInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05login\x18\x02 \x01(\tR\x05login\")\n" +
+	"\x05login\x18\x02 \x01(\tR\x05login\x12#\n" +
+	"\rlogin_version\x18\x03 \x01(\x03R\floginVersion\")\n" +
 	"\x15GetUsersLoginsRequest\x12\x10\n" +
 	"\x03ids\x18\x01 \x03(\tR\x03ids\">\n" +
 	"\x16GetUsersLoginsResponse\x12$\n" +
@@ -361,7 +370,7 @@ const file_user_proto_rawDesc = "" +
 	"\vUserService\x120\n" +
 	"\x05Exist\x12\x12.user.ExistRequest\x1a\x13.user.ExistResponse\x12K\n" +
 	"\x0eGetUsersLogins\x12\x1b.user.GetUsersLoginsRequest\x1a\x1c.user.GetUsersLoginsResponse\x12B\n" +
-	"\vGetUsersIDs\x12\x18.user.GetUsersIDsRequest\x1a\x19.user.GetUsersIDsResponseB\x13Z\x11internal/gen/userb\x06proto3"
+	"\vGetUsersIDs\x12\x18.user.GetUsersIDsRequest\x1a\x19.user.GetUsersIDsResponseB/Z-github.com/kkonst40/svc-sso/internal/gen/userb\x06proto3"
 
 var (
 	file_user_proto_rawDescOnce sync.Once

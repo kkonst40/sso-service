@@ -9,11 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/event"
-	"github.com/kkonst40/sso-service/internal/domain/model"
-	"github.com/kkonst40/sso-service/internal/repo"
-	"github.com/kkonst40/sso-service/internal/repo/outbox"
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
+	"github.com/kkonst40/svc-sso/internal/repo"
+	"github.com/kkonst40/svc-sso/internal/repo/outbox"
 )
 
 type Repo struct {
@@ -28,7 +28,7 @@ func New(db *pgxpool.Pool) *Repo {
 
 func (r *Repo) GetByID(ctx context.Context, ID uuid.UUID) (model.User, error) {
 	const query = `
-		SELECT id, login, password_hash
+		SELECT id, login, password_hash, login_version
 		FROM users
 		WHERE id = $1
 	`
@@ -38,9 +38,10 @@ func (r *Repo) GetByID(ctx context.Context, ID uuid.UUID) (model.User, error) {
 		&user.ID,
 		&user.Login,
 		&user.PasswordHash,
+		&user.LoginVersion,
 	)
 
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, errs.ErrUserNotFound
 	}
 	if err != nil {
@@ -52,7 +53,7 @@ func (r *Repo) GetByID(ctx context.Context, ID uuid.UUID) (model.User, error) {
 
 func (r *Repo) GetByLogin(ctx context.Context, login string) (model.User, error) {
 	const query = `
-		SELECT id, login, password_hash
+		SELECT id, login, password_hash, login_version
 		FROM users
 		WHERE login = $1
 	`
@@ -62,9 +63,10 @@ func (r *Repo) GetByLogin(ctx context.Context, login string) (model.User, error)
 		&user.ID,
 		&user.Login,
 		&user.PasswordHash,
+		&user.LoginVersion,
 	)
 
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, errs.ErrUserNotFound
 	}
 	if err != nil {
@@ -80,7 +82,7 @@ func (r *Repo) GetLoginsByIDs(ctx context.Context, IDs []uuid.UUID) ([]model.Use
 	}
 
 	const query = `
-		SELECT id, login
+		SELECT id, login, login_version
         FROM users
         WHERE id = ANY($1)
 	`
@@ -94,7 +96,7 @@ func (r *Repo) GetLoginsByIDs(ctx context.Context, IDs []uuid.UUID) ([]model.Use
 	var users []model.UserInfo
 	for rows.Next() {
 		var u model.UserInfo
-		if err := rows.Scan(&u.ID, &u.Login); err != nil {
+		if err := rows.Scan(&u.ID, &u.Login, &u.LoginVersion); err != nil {
 			return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 		}
 		users = append(users, u)
@@ -113,7 +115,7 @@ func (r *Repo) GetIDsByLogins(ctx context.Context, logins []string) ([]model.Use
 	}
 
 	const query = `
-		SELECT id, login
+		SELECT id, login, login_version
         FROM users
         WHERE login = ANY($1)
 	`
@@ -127,7 +129,7 @@ func (r *Repo) GetIDsByLogins(ctx context.Context, logins []string) ([]model.Use
 	var users []model.UserInfo
 	for rows.Next() {
 		var u model.UserInfo
-		if err := rows.Scan(&u.ID, &u.Login); err != nil {
+		if err := rows.Scan(&u.ID, &u.Login, &u.LoginVersion); err != nil {
 			return nil, fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 		}
 		users = append(users, u)
@@ -186,6 +188,54 @@ func (r *Repo) UpdateWithOutbox(ctx context.Context, user *model.User, evt event
 	})
 }
 
+// UpdateLoginWithOutbox atomically changes the login, increments its version
+// and enqueues LOGIN_UPDATE. If the login is unchanged, nothing is written.
+func (r *Repo) UpdateLoginWithOutbox(
+	ctx context.Context,
+	userID uuid.UUID,
+	newLogin string,
+) error {
+	return repo.WithinTx(ctx, r.db, func(ctx context.Context, tx pgx.Tx) error {
+		var (
+			login   string
+			version int64
+		)
+
+		err := tx.QueryRow(ctx, `
+			UPDATE users
+			SET login = $2,
+			    login_version = login_version + 1
+			WHERE id = $1
+			  AND login IS DISTINCT FROM $2
+			RETURNING login, login_version
+		`, userID, newLogin).Scan(&login, &version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)
+			`, userID).Scan(&exists); err != nil {
+				return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
+			}
+			if !exists {
+				return errs.ErrUserNotFound
+			}
+
+			// Same login: no business change, so no event.
+			return nil
+		}
+		if err != nil {
+			return mapUserUpdateError(err, newLogin)
+		}
+
+		evt, err := event.NewLoginUpdate(userID, login, version)
+		if err != nil {
+			return fmt.Errorf("create login update event: %w", err)
+		}
+
+		return outbox.Enqueue(ctx, tx, evt)
+	})
+}
+
 func updateUser(ctx context.Context, db repo.DBTX, user *model.User) error {
 	const query = `
 		UPDATE users
@@ -197,15 +247,7 @@ func updateUser(ctx context.Context, db repo.DBTX, user *model.User) error {
 
 	res, err := db.Exec(ctx, query, user.Login, user.PasswordHash, user.ID)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			if pgErr.Code == repo.UniqueViolationCode {
-				if pgErr.ConstraintName == "users_login_key" {
-					return fmt.Errorf("%w: login '%s' taken", errs.ErrLoginExists, user.Login)
-				}
-			}
-		}
-		return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
+		return mapUserUpdateError(err, user.Login)
 	}
 
 	rowsAffected := res.RowsAffected()
@@ -215,6 +257,19 @@ func updateUser(ctx context.Context, db repo.DBTX, user *model.User) error {
 	}
 
 	return nil
+}
+
+func mapUserUpdateError(err error, login string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if pgErr.Code == repo.UniqueViolationCode {
+			if pgErr.ConstraintName == "users_login" {
+				return fmt.Errorf("%w: login '%s' taken", errs.ErrLoginExists, login)
+			}
+		}
+	}
+
+	return fmt.Errorf("%w: %w", errs.ErrDatabase, err)
 }
 
 func (r *Repo) Delete(ctx context.Context, ID uuid.UUID) error {

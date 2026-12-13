@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	outboxrepo "github.com/kkonst40/sso-service/internal/repo/outbox"
+	outboxrepo "github.com/kkonst40/svc-sso/internal/repo/outbox"
 )
 
 const (

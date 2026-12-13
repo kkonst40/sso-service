@@ -7,9 +7,9 @@ import (
 	"time"
 	"uuid"
 
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/event"
-	"github.com/kkonst40/sso-service/internal/domain/model"
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/event"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
 )
 
 type Service struct {
@@ -30,6 +30,7 @@ type UserRepo interface {
 	GetLoginsByIDs(ctx context.Context, IDs []uuid.UUID) ([]model.UserInfo, error)
 	Update(ctx context.Context, user *model.User) error
 	UpdateWithOutbox(ctx context.Context, user *model.User, evt event.Envelope) error
+	UpdateLoginWithOutbox(ctx context.Context, userID uuid.UUID, newLogin string) error
 }
 
 type SessionRepo interface {
@@ -194,31 +195,38 @@ func (s *Service) Create(ctx context.Context, login, password string) error {
 	return nil
 }
 
-func (s *Service) UpdateLogin(ctx context.Context, ID uuid.UUID, newLogin string) error {
+func (s *Service) UpdateLogin(
+	ctx context.Context,
+	ID uuid.UUID,
+	newLogin string,
+	currentPassword string,
+) error {
 	if !s.credValidator.ValidateLogin(newLogin) {
 		return errs.ErrInvalidLogin
 	}
 
 	user, err := s.userRepo.GetByID(ctx, ID)
 	if err != nil {
-		return fmt.Errorf("get user %v to update: %w", ID, err)
+		return fmt.Errorf("get user %v to update login: %w", ID, err)
 	}
 
-	evt, err := event.NewLoginUpdate(user.ID, newLogin)
-	if err != nil {
-		return fmt.Errorf("create login update event: %w", err)
+	if !s.pwdHasher.VerifyPwd(currentPassword, user.PasswordHash) {
+		return errs.ErrInvalidCurrentPwd
 	}
 
-	user.Login = newLogin
-
-	if err := s.userRepo.UpdateWithOutbox(ctx, &user, evt); err != nil {
+	if err := s.userRepo.UpdateLoginWithOutbox(ctx, ID, newLogin); err != nil {
 		return fmt.Errorf("update user %v: %w", ID, err)
 	}
 
 	return nil
 }
 
-func (s *Service) UpdatePassword(ctx context.Context, ID uuid.UUID, newPwd string) error {
+func (s *Service) UpdatePassword(
+	ctx context.Context,
+	ID uuid.UUID,
+	currentPwd string,
+	newPwd string,
+) error {
 	if !s.credValidator.ValidatePwd(newPwd) {
 		return errs.ErrInvalidPwd
 	}
@@ -226,6 +234,10 @@ func (s *Service) UpdatePassword(ctx context.Context, ID uuid.UUID, newPwd strin
 	user, err := s.userRepo.GetByID(ctx, ID)
 	if err != nil {
 		return fmt.Errorf("get user %v to update: %w", ID, err)
+	}
+
+	if !s.pwdHasher.VerifyPwd(currentPwd, user.PasswordHash) {
+		return errs.ErrInvalidCurrentPwd
 	}
 
 	newPwdHash, err := s.pwdHasher.GeneratePwdHash(newPwd)

@@ -31,9 +31,9 @@ import (
 	"time"
 	"uuid"
 
+	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
+	"github.com/kkonst40/svc-sso/internal/domain/model"
 	"github.com/redis/go-redis/v9"
-	errs "github.com/kkonst40/sso-service/internal/domain/errors"
-	"github.com/kkonst40/sso-service/internal/domain/model"
 )
 
 // createScript creates a session for (user, device), replacing any previous
