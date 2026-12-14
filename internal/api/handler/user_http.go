@@ -10,7 +10,6 @@ import (
 
 	"github.com/kkonst40/svc-sso/internal/api/dto"
 	"github.com/kkonst40/svc-sso/internal/config"
-	errs "github.com/kkonst40/svc-sso/internal/domain/errors"
 	"github.com/kkonst40/svc-sso/internal/domain/model"
 	"github.com/kkonst40/svc-sso/internal/service/auth"
 )
@@ -66,7 +65,7 @@ func (h *UserHandler) Login(w http.ResponseWriter, r *http.Request) {
 	tokens, err := h.userService.Login(ctx, req.Login, req.Password, deviceID)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
@@ -90,7 +89,7 @@ func (h *UserHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	tokens, err := h.userService.Refresh(r.Context(), cookie.Value)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
@@ -168,7 +167,7 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	err = h.userService.Create(ctx, req.Login, req.Password)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
@@ -191,7 +190,7 @@ func (h *UserHandler) UpdateLogin(w http.ResponseWriter, r *http.Request) {
 	err = h.userService.UpdateLogin(ctx, requesterID, req.Login, req.Password)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
@@ -214,7 +213,7 @@ func (h *UserHandler) UpdatePassword(w http.ResponseWriter, r *http.Request) {
 	err = h.userService.UpdatePassword(r.Context(), requesterID, req.CurrentPassword, req.NewPassword)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
@@ -236,7 +235,7 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	err = h.userService.Delete(r.Context(), ID, requesterID)
 	if err != nil {
 		log.Println(err)
-		errMsg, errCode := errs.MapError(err)
+		errMsg, errCode := mapError(err)
 		http.Error(w, errMsg, errCode)
 		return
 	}
